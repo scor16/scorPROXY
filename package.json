@@ -1,0 +1,23 @@
+{
+  "name": "scorproxy",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "headless": "cargo run --manifest-path scorproxy-core/Cargo.toml --bin headless",
+    "tauri": "tauri dev",
+    "tauri:build": "tauri build",
+    "check": "node tools/check.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.4"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.5"
+  }
+}

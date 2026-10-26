@@ -1,0 +1,5 @@
+const ws = new WebSocket('ws://127.0.0.1:' + process.argv[2] + '/ws')
+ws.addEventListener('open', () => ws.send('ping'))
+ws.addEventListener('close', (e) => console.log('close', e.code, e.reason))
+ws.addEventListener('error', () => console.log('error'))
+setTimeout(() => process.exit(0), 1500)

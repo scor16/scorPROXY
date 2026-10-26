@@ -1,0 +1,25 @@
+[package]
+name = "scorproxy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "scorPROXY — proxy d'interception HTTP(S) avec capture et replay"
+default-run = "scorproxy"
+build = "build.rs"
+
+[lib]
+name = "scorproxy_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+scorproxy-core = { path = "../scorproxy-core" }
+axum = { version = "0.8.9", features = ["ws"] }
