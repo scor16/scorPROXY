@@ -4,6 +4,13 @@ Proxy d'interception HTTP(S) de bureau, en Rust : capture du trafic (HTTP et HTT
 inspection requête/réponse et **replay** vers l'origine. Interface Tauri reprenant le style
 « atelier technique » des outils de développement modernes (noir, traits 1 px, accent blanc).
 
+## Pourquoi
+
+Caido et Burp Suite font très bien le travail, mais leurs fonctions avancées d'interception et de
+fuzzing vivent derrière une licence payante. scorPROXY explore une alternative libre et
+scriptable, écrite en Rust : un proxy d'interception et de replay utilisable au quotidien, sans
+limite de licence sur l'usage. La feuille de route est plus bas.
+
 ## Ce qui fonctionne aujourd'hui
 
 - **Proxy d'interception** (`scorproxy-core/src/proxy.rs`, basé sur `hudsucker`) :
@@ -96,6 +103,17 @@ API locale (boucle locale uniquement, origines et `Host` vérifiés) :
 - **HTTP/2** : capture non décodée (le trafic HTTP/2 n'est pas journalisé ; HTTP/1.1 l'est).
 - **Corps** : plafonnés à 32 Mo pour l'inspection.
 - **Interception interactive, hits, intruder, WebSocket** : hors périmètre de cette version.
+
+## Feuille de route
+
+- **Journal plat** à la façon de Caido, avec colonnes ID, hôte, méthode, chemin et query,
+  statut, taille, temps de réponse et heure de départ, trié par ID décroissant.
+- **Inspecteur en bas de l'écran**, requête et réponse côte à côte, avec la barre de résumé
+  et les boutons Curl et Replay.
+- **Terminal intégré** pour exécuter des scripts Python liés aux requêtes capturées.
+- **Wordlists** : glisser un dossier et le retrouver dans les fonctions de bruteforce et de
+  fuzzing.
+- **Palette** alignée sur le thème VS Code Dark+ (appliquée, vérification visuelle à faire).
 
 ## Vérifications
 

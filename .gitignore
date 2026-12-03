@@ -1,5 +1,20 @@
+# Dépendances et artefacts de build
 node_modules/
 dist/
 target/
 src-tauri/target/
+
+# Système
 .DS_Store
+
+# Secrets et matériel de test local
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# Fichiers de travail personnels (non versionnés)
+IDEA.md
+pin-solver.py
+.scratch/
