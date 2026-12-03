@@ -90,11 +90,12 @@ if (app) {
   function drawView() {
     if (view === 'traffic') {
       content.className = 'content traffic'
-      const left = h('section', { class: 'pane pane-traffic' })
-      const right = h('section', { class: 'pane pane-detail' })
-      mount(content, h('div', { class: 'split' }, left, h('span', { class: 'vrule' }), right))
-      renderTraffic(left)
-      renderDetail(right, (flow) => {
+      // Journal en haut (toute la largeur), inspecteur en bas (~45 % de la hauteur).
+      const log = h('section', { class: 'pane pane-traffic' })
+      const inspect = h('section', { class: 'pane pane-detail' })
+      mount(content, h('div', { class: 'stack' }, log, h('span', { class: 'hrule' }), inspect))
+      renderTraffic(log)
+      renderDetail(inspect, (flow) => {
         void openInRepeater(flow).then(() => switchView('repeater'))
       })
     } else if (view === 'repeater') {

@@ -1,21 +1,21 @@
 /**
- * Inspecteur : requête / réponse du flux sélectionné, onglets Entêtes et Corps, corps
- * décodé (JSON coloré, HTML, texte), copie, export curl et envoi vers le Replay.
+ * Inspecteur : requête et réponse côte à côte, à la manière de Caido.
+ * Chaque volet affiche la ligne de départ, les entêtes puis le corps, numéroté.
+ * Le mode `Pretty` colore le corps JSON ; `Raw` montre le message reconstruit à l'identique.
  */
 
 import { api } from '../lib/api'
 import { b64decode, isTextual, toText } from '../lib/bytes'
 import { displayUrl, formatBytes, formatMs } from '../lib/format'
 import { selectedFlow, state, subscribe, toast } from '../state/store'
-import type { Flow, Message } from '../types'
+import type { Flow, Message, ResponseMessage } from '../types'
 import { h, icons, mount, svg } from './dom'
 
-type Tab = 'headers' | 'body'
-type Side = 'request' | 'response'
+type Mode = 'pretty' | 'raw'
 
 let cache: { id: number; flow: Flow } | null = null
-let tab: Tab = 'headers'
-let side: Side = 'request'
+let requestMode: Mode = 'pretty'
+let responseMode: Mode = 'pretty'
 let root: HTMLElement | null = null
 let onReplay: ((flow: Flow) => void) | null = null
 
@@ -26,8 +26,8 @@ export function renderDetail(target: HTMLElement, replay: (flow: Flow) => void) 
   subscribe((_, changed) => {
     if (changed.has('selected')) {
       cache = null
-      tab = 'headers'
-      side = 'request'
+      requestMode = 'pretty'
+      responseMode = 'pretty'
       void draw()
     }
   })
@@ -44,7 +44,7 @@ async function draw() {
         'div',
         { class: 'empty' },
         h('div', { class: 'big' }, 'Sélectionnez une requête'),
-        h('div', { class: 'label' }, 'entêtes, corps, replay'),
+        h('div', { class: 'label' }, 'requête et réponse côte à côte'),
       ),
     )
     return
@@ -62,135 +62,196 @@ async function draw() {
   }
   const flow = cache.flow
   const response = flow.response
-  if (side === 'response' && !response) side = 'request'
-  const message = side === 'response' && response ? response : flow.request
-
-  const segments = h('div', { class: 'segments' })
-  const segment = (value: Side, label: string, meta: string, disabled = false) =>
-    h(
-      'button',
-      {
-        class: `seg${side === value ? ' on' : ''}`,
-        attrs: { disabled },
-        on: { click: () => { side = value; void draw() } },
-      },
-      h('span', { class: 'seg-label' }, label),
-      h('span', { class: 'seg-meta' }, meta),
-    )
-  segments.append(
-    segment('request', 'Requête', `${flow.request.headers.length} entêtes · ${formatBytes(flow.request.size)}`),
-    segment('response', 'Réponse', response ? `${response.status} · ${formatBytes(response.size)}` : 'en attente', !response),
-  )
-
-  const tabs = h('div', { class: 'tabs' })
-  for (const [value, label] of [['headers', 'Entêtes'], ['body', 'Corps']] as const) {
-    tabs.append(
-      h(
-        'button',
-        { class: `tab${tab === value ? ' on' : ''}`, attrs: { role: 'tab' }, on: { click: () => { tab = value; void draw() } } },
-        label,
-      ),
-    )
-  }
-
-  const content = h('div', { class: 'detail-content' })
-  content.append(tab === 'headers' ? renderHeaders(message, side === 'response' ? response : null) : renderBody(message))
 
   const head = h(
     'div',
-    { class: 'detail-head' },
+    { class: 'inspect-head' },
+    h('span', { class: 'label-sm' }, `#${flow.id}`),
+    h('span', { class: `method ${flow.method.toLowerCase()}` }, flow.method),
+    h('span', { class: 'label-sm' }, response ? String(response.status) : '···'),
+    h('span', { class: 'inspect-url mono truncate', attrs: { title: displayUrl(flow) } }, displayUrl(flow)),
+    h('span', { class: 'flex-1' }),
+    h('span', { class: 'label-sm dim' }, `${formatBytes(flow.responseSize)} · ${formatMs(flow.durationMs)}`),
     h(
-      'div',
-      { class: 'detail-line' },
-      h('span', { class: `method ${flow.method.toLowerCase()}` }, flow.method),
-      h('span', { class: 'detail-url truncate mono', attrs: { title: displayUrl(flow) } }, displayUrl(flow)),
-      h('span', { class: 'flex-1' }),
-      h(
-        'button',
-        {
-          class: 'btn ghost sm',
-          attrs: { title: 'Copier en curl' },
-          on: { click: () => void copy(toCurl(flow)) },
-        },
-        svg(icons.copy),
-        'Curl',
-      ),
-      h(
-        'button',
-        {
-          class: 'btn sm solid',
-          attrs: { title: 'Ouvrir dans le Replay (Ctrl+R)' },
-          on: { click: () => onReplay?.(flow) },
-        },
-        svg(icons.replay),
-        'Replay',
-      ),
+      'button',
+      {
+        class: 'btn ghost sm',
+        attrs: { title: 'Copier en curl' },
+        on: { click: () => void copy(toCurl(flow)) },
+      },
+      svg(icons.copy),
+      'Curl',
     ),
     h(
-      'div',
-      { class: 'detail-meta' },
-      meta('Client', flow.client),
-      meta('Reçu', formatBytes(flow.responseSize)),
-      meta('Durée', formatMs(flow.durationMs)),
-      meta('Échange', `#${flow.seq}`),
+      'button',
+      {
+        class: 'btn sm solid',
+        attrs: { title: 'Ouvrir dans le Replay (Ctrl+R)' },
+        on: { click: () => onReplay?.(flow) },
+      },
+      svg(icons.replay),
+      'Replay',
     ),
+  )
+
+  const compare = h(
+    'div',
+    { class: 'compare' },
+    pane({
+      title: 'Request',
+      meta: `${flow.request.headers.length} entêtes · ${formatBytes(flow.request.size)}`,
+      mode: requestMode,
+      onMode: (value) => {
+        requestMode = value
+        void draw()
+      },
+      body: (mode) => renderMessage(flow, flow.request, null, mode),
+    }),
+    pane({
+      title: 'Response',
+      meta: response ? `${response.status} · ${formatBytes(response.size)}` : 'en attente',
+      mode: responseMode,
+      disabled: !response,
+      onMode: (value) => {
+        responseMode = value
+        void draw()
+      },
+      body: (mode) =>
+        response
+          ? renderMessage(flow, response, response, mode)
+          : h('div', { class: 'empty small' }, h('div', { class: 'label' }, 'réponse en attente')),
+    }),
   )
 
   const issues = flow.issues.length
     ? h('div', { class: 'issues' }, ...flow.issues.map((issue) => h('div', { class: 'label-sm issue' }, issue)))
     : null
 
-  mount(root, head, segments, tabs, content, issues)
+  mount(root, head, compare, issues)
 }
 
-function meta(label: string, value: string): HTMLElement {
-  return h('div', { class: 'meta-item' }, h('span', { class: 'label-sm' }, label), h('span', { class: 'meta-value mono truncate' }, value))
+interface PaneOptions {
+  title: string
+  meta: string
+  mode: Mode
+  disabled?: boolean
+  onMode: (mode: Mode) => void
+  body: (mode: Mode) => HTMLElement
 }
 
-function renderHeaders(message: Message, response: { httpVersion: string; status: number; reason: string } | null): HTMLElement {
-  const list = h('div', { class: 'headers-list' })
-  if (response) {
-    list.append(
+function pane(options: PaneOptions): HTMLElement {
+  const modes = h('div', { class: 'segmented' })
+  for (const value of ['pretty', 'raw'] as const) {
+    modes.append(
       h(
-        'div',
-        { class: 'header-row start-line' },
-        h('span', { class: 'header-name' }, 'STATUT'),
-        h('span', { class: 'header-value mono' }, `${response.httpVersion} ${response.status} ${response.reason}`),
+        'button',
+        {
+          class: `seg${options.mode === value ? ' on' : ''}`,
+          attrs: { disabled: options.disabled },
+          on: { click: () => options.onMode(value) },
+        },
+        value === 'pretty' ? 'Pretty' : 'Raw',
       ),
     )
   }
-  for (const [name, value] of message.headers) {
-    list.append(
-      h('div', { class: 'header-row' }, h('span', { class: 'header-name mono' }, name), h('span', { class: 'header-value mono' }, value)),
-    )
-  }
-  if (!message.headers.length) list.append(h('div', { class: 'empty small' }, h('div', { class: 'label' }, 'aucun entête')))
-  return list
+  return h(
+    'section',
+    { class: 'compare-pane' },
+    h(
+      'div',
+      { class: 'compare-head' },
+      h('span', { class: 'compare-title' }, options.title),
+      h('span', { class: 'label-sm' }, options.meta),
+      h('span', { class: 'flex-1' }),
+      modes,
+    ),
+    h('div', { class: 'compare-body' }, options.body(options.mode)),
+  )
 }
 
-function renderBody(message: Message): HTMLElement {
-  const bytes = b64decode(message.body)
-  if (!bytes.length) return h('div', { class: 'empty small' }, h('div', { class: 'label' }, 'corps vide'))
+/** Un message : ligne de départ, entêtes, corps — en mode Pretty ou Raw. */
+function renderMessage(flow: Flow, message: Message, response: ResponseMessage | null, mode: Mode): HTMLElement {
+  const startLine = response
+    ? `${response.httpVersion} ${response.status} ${response.reason}`
+    : `${flow.method} ${flow.target || '/'} HTTP/1.1`
 
-  const toolbar = h(
+  const bytes = b64decode(message.body)
+  const textual = isTextual(bytes)
+  const text = textual ? toText(bytes) : ''
+
+  if (mode === 'raw') {
+    const lines = [startLine, ...message.headers.map(([name, value]) => `${name}: ${value}`), '']
+    if (bytes.length) {
+      if (textual) lines.push(text)
+      else lines.push(base64Preview(message.body))
+    }
+    return codeView(lines.join('\n'), false, textual)
+  }
+
+  const list = h(
     'div',
-    { class: 'body-toolbar' },
-    h('span', { class: 'label-sm' }, `${message.kind.toUpperCase()} · ${formatBytes(message.size)}`),
-    h('span', { class: 'flex-1' }),
-    isTextual(bytes)
-      ? h('button', { class: 'btn ghost sm', on: { click: () => void copy(toText(bytes)) } }, svg(icons.copy), 'Copier')
-      : h('span', { class: 'label-sm' }, 'BINAIRE'),
+    { class: 'msg-list' },
+    lineRow(1, startLine, 'start-line'),
+    ...message.headers.map(([name, value], index) =>
+      lineRow(index + 2, '', 'header-row', h('span', { class: 'header-name mono' }, name), h('span', { class: 'header-value mono' }, value)),
+    ),
   )
 
-  const pre = h('pre', { class: 'body-view mono' })
-  if (!isTextual(bytes)) {
-    pre.textContent = base64Preview(message.body)
-  } else {
-    const text = toText(bytes)
-    if (message.kind === 'json' || message.kind === 'javascript') pre.append(highlightJson(text))
-    else pre.textContent = text
+  const bodyBlock = bytes.length
+    ? h(
+        'div',
+        { class: 'body-block' },
+        h(
+          'div',
+          { class: 'body-toolbar' },
+          h('span', { class: 'label-sm' }, `${message.kind.toUpperCase()} · ${formatBytes(message.size)}`),
+          h('span', { class: 'flex-1' }),
+          textual
+            ? h('button', { class: 'btn ghost sm', on: { click: () => void copy(text) } }, svg(icons.copy), 'Copier')
+            : h('span', { class: 'label-sm' }, 'BINAIRE'),
+        ),
+        textual
+          ? codeView(prettyBody(text, message.kind), message.kind === 'json' || message.kind === 'javascript', true)
+          : codeView(base64Preview(message.body), false, false),
+      )
+    : h('div', { class: 'label-sm body-empty' }, 'corps vide')
+
+  return h('div', { class: 'msg' }, list, bodyBlock)
+}
+
+/** Ligne unique d'entête : numéro de ligne, puis contenu sur deux colonnes nom / valeur. */
+function lineRow(no: number, text: string, variant: string, ...cells: Array<HTMLElement | string>): HTMLElement {
+  return h(
+    'div',
+    { class: `header-row ${variant}` },
+    h('span', { class: 'line-no num' }, String(no)),
+    ...(cells.length ? cells : [h('span', { class: 'header-value mono' }, text)]),
+  )
+}
+
+/** Bloc de code avec gouttière de numéros (coloration JSON optionnelle). */
+function codeView(text: string, highlight: boolean, textual: boolean): HTMLElement {
+  const lines = text.split('\n')
+  const pre = h('pre', { class: 'code mono' })
+  const gutter = h('div', { class: 'code-gutter num', attrs: { 'aria-hidden': 'true' } })
+  const content = h('div', { class: 'code-lines' })
+  for (let i = 0; i < lines.length; i++) {
+    gutter.append(h('span', {}, String(i + 1)))
+    if (highlight && textual) content.append(h('span', { class: 'code-line' }, highlightJson(lines[i])), '\n')
+    else content.append(h('span', { class: 'code-line' }, lines[i]), '\n')
   }
-  return h('div', { class: 'body-wrap' }, toolbar, pre)
+  pre.append(gutter, content)
+  return pre
+}
+
+/** JSON reformatté sur 2 espaces (les autres types restent tels quels). */
+function prettyBody(text: string, kind: Message['kind']): string {
+  if (kind !== 'json') return text
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
 }
 
 /** Corps binaire : aperçu hexadécimal (16 octets par ligne, offset inclus). */
@@ -210,17 +271,11 @@ const TOKEN = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(
 
 /** Coloration JSON : clés en information, chaînes en « ok », littéraux en alerte. */
 export function highlightJson(text: string): DocumentFragment {
-  let pretty = text
-  try {
-    pretty = JSON.stringify(JSON.parse(text), null, 2)
-  } catch {
-    // Non strict : on colore quand même les motifs reconnus.
-  }
   const fragment = document.createDocumentFragment()
   let index = 0
-  for (const match of pretty.matchAll(TOKEN)) {
+  for (const match of text.matchAll(TOKEN)) {
     const at = match.index ?? 0
-    if (at > index) fragment.append(pretty.slice(index, at))
+    if (at > index) fragment.append(text.slice(index, at))
     const [, string, colon, number, literal] = match
     if (string) {
       fragment.append(h('span', { class: colon ? 'tok-key' : 'tok-string' }, string), colon ?? '')
@@ -229,7 +284,7 @@ export function highlightJson(text: string): DocumentFragment {
     }
     index = at + match[0].length
   }
-  fragment.append(pretty.slice(index))
+  fragment.append(text.slice(index))
   return fragment
 }
 
