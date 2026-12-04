@@ -16,9 +16,10 @@ import { getProxyState, startProxy, stopProxy } from './lib/desktop'
 import { applyEvent, replaceFlows, subscribe, state } from './state/store'
 import type { ServerEvent } from './types'
 import { renderDetail } from './ui/detail'
-import { h, icons, mount, svg } from './ui/dom'
-import { focusRepeaterUrl, openInRepeater, renderRepeater, sendDraft } from './ui/repeater'
+import { h, icon, icons, mount, type IconNode } from './ui/dom'
+import { bindRepeater, focusRepeaterUrl, openInRepeater, renderRepeater, sendDraft } from './ui/repeater'
 import { renderSettings } from './ui/settings'
+import { splitter } from './ui/split'
 import { renderTraffic } from './ui/traffic'
 
 type View = 'traffic' | 'repeater' | 'settings'
@@ -46,7 +47,7 @@ if (app) {
   const proxyToggle = h(
     'button',
     { class: 'btn ghost sm', attrs: { title: 'Démarrer / arrêter le proxy' } },
-    svg(icons.power),
+    icon(icons.power),
     'Proxy',
   )
 
@@ -59,7 +60,7 @@ if (app) {
     h('div', { class: 'topbar-status' }, proxyLed, proxyLabel, proxyToggle, totalLabel, clock),
   )
 
-  const items: Array<{ id: View; label: string; icon: string }> = [
+  const items: Array<{ id: View; label: string; icon: IconNode }> = [
     { id: 'traffic', label: 'Trafic', icon: icons.activity },
     { id: 'repeater', label: 'Replay', icon: icons.replay },
     { id: 'settings', label: 'Réglages', icon: icons.shield },
@@ -73,7 +74,7 @@ if (app) {
           attrs: { 'data-view': item.id, title: item.label, 'aria-label': item.label },
           on: { click: () => switchView(item.id) },
         },
-        svg(item.icon, 18),
+        icon(item.icon, 18),
         h('span', { class: 'rail-label' }, item.label),
       ),
     )
@@ -87,24 +88,36 @@ if (app) {
     drawView()
   }
 
+  // Trafic : journal en haut (toute la largeur), inspecteur en bas, hauteur réglable.
+  const trafficLog = h('section', { class: 'pane pane-traffic' })
+  const trafficInspect = h('section', { class: 'pane pane-detail' })
+  const trafficStack = splitter({ at: 'traffic', axis: 'y', className: 'stack', min: 120, initial: Math.round(window.innerHeight * 0.42) })
+  trafficStack.paint(trafficLog, trafficInspect)
+  const trafficBody = h('main', { class: 'content traffic' })
+  mount(trafficBody, trafficStack)
+  renderTraffic(trafficLog)
+  renderDetail(trafficInspect, (flow) => {
+    void openInRepeater(flow).then(() => switchView('repeater'))
+  })
+
+  const repeaterBody = h('main', { class: 'content repeater' })
+  bindRepeater(drawView)
+  const settingsBody = h('main', { class: 'content settings' })
+  const bodies: Record<View, HTMLElement> = { traffic: trafficBody, repeater: repeaterBody, settings: settingsBody }
+
   function drawView() {
-    if (view === 'traffic') {
-      content.className = 'content traffic'
-      // Journal en haut (toute la largeur), inspecteur en bas (~45 % de la hauteur).
-      const log = h('section', { class: 'pane pane-traffic' })
-      const inspect = h('section', { class: 'pane pane-detail' })
-      mount(content, h('div', { class: 'stack' }, log, h('span', { class: 'hrule' }), inspect))
-      renderTraffic(log)
-      renderDetail(inspect, (flow) => {
-        void openInRepeater(flow).then(() => switchView('repeater'))
-      })
-    } else if (view === 'repeater') {
-      content.className = 'content repeater'
-      renderRepeater(content)
+    // Une seule vue montée à la fois, les autres détachées (leur état conservé) : revenir
+    // sur Trafic retrouve le même journal rempli, la même sélection, les mêmes largeurs.
+    const current = bodies[view]
+    if (content.firstElementChild !== current) mount(content, current)
+    if (view === 'repeater') {
+      if (!repeaterBody.dataset.bound) {
+        repeaterBody.dataset.bound = '1'
+        renderRepeater(repeaterBody)
+      }
       window.setTimeout(focusRepeaterUrl, 30)
-    } else {
-      content.className = 'content settings'
-      void renderSettings(content)
+    } else if (view === 'settings') {
+      void renderSettings(settingsBody)
     }
   }
 
