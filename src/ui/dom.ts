@@ -1,7 +1,10 @@
 /**
  * Fabriques DOM. `h(tag, options, ...enfants)` crée un élément ; le texte est échappé par
  * construction (seul `html` permet du balisage, réservé aux snippets internes).
+ * Les icônes viennent de Lucide (tracés + cercles + polylignes).
  */
+
+import * as L from 'lucide'
 
 type Child = Node | string | number | null | undefined | false
 type Events = Partial<Record<keyof HTMLElementEventMap, (event: Event) => void>>
@@ -51,40 +54,61 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return element
 }
 
-/** Remplace le contenu d'une cible par les nœuds donnés. */
+/**
+ * Remplace le contenu d'une cible. Un second montage de la même vue sur la même cible est
+ * ignoré : sans ce garde-fou, le `draw()` final du constructeur recevait les enfants dans
+ * des variables encore non initialisées et un journal vide écrasait le journal rempli.
+ */
 export function mount(target: Element, ...children: Child[]) {
+  const current = target as Element & { __mounted?: Node }
+  const replacement = children.find((child): child is Node => child instanceof Node)
+  if (current.__mounted && current.__mounted === replacement && replacement.isConnected && target.contains(replacement)) return
   const fragment = document.createDocumentFragment()
   append(fragment, children)
   target.replaceChildren(fragment)
+  current.__mounted = replacement
 }
 
-export function svg(paths: string, size = 14): SVGSVGElement {
-  const element = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+export type IconNode = (typeof L)['Activity']
+
+const SVG = 'http://www.w3.org/2000/svg'
+
+/** Icônes employées par l'interface : nom court → nœud Lucide. */
+export const icons = {
+  activity: L.Activity,
+  chevron: L.ChevronRight,
+  copy: L.Copy,
+  folder: L.FolderOpen,
+  pause: L.Pause,
+  play: L.Play,
+  power: L.Power,
+  replay: L.RefreshCw,
+  search: L.Search,
+  send: L.Send,
+  shield: L.ShieldCheck,
+  trash: L.Trash2,
+  settings: L.Settings,
+  columns: L.Columns2,
+  rows: L.Rows2,
+  x: L.X,
+} satisfies Record<string, IconNode>
+
+/** Rend une icône Lucide en `<svg>` 24 × 24, trait 1.5 arrondi, couleur du texte. */
+export function icon(node: IconNode, size = 14): SVGSVGElement {
+  const element = document.createElementNS(SVG, 'svg')
   element.setAttribute('viewBox', '0 0 24 24')
   element.setAttribute('width', String(size))
   element.setAttribute('height', String(size))
   element.setAttribute('fill', 'none')
   element.setAttribute('stroke', 'currentColor')
   element.setAttribute('stroke-width', '1.5')
-  element.setAttribute('stroke-linecap', 'square')
-  element.setAttribute('stroke-linejoin', 'miter')
+  element.setAttribute('stroke-linecap', 'round')
+  element.setAttribute('stroke-linejoin', 'round')
   element.setAttribute('aria-hidden', 'true')
-  element.innerHTML = paths
+  for (const [tag, attrs] of node) {
+    const child = document.createElementNS(SVG, tag)
+    for (const [key, value] of Object.entries(attrs)) child.setAttribute(key, String(value))
+    element.append(child)
+  }
   return element
 }
-
-/** Icônes tracées à la plume (traits 1.5, angles carrés). */
-export const icons = {
-  pause: 'M8 4v16M16 4v16',
-  play: 'M7 4l13 8-13 8V4z',
-  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
-  replay: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
-  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4 4',
-  send: 'M4 12h15M13 6l6 6-6 6',
-  copy: 'M9 9h10v11H9zM5 15V4h10',
-  chevron: 'M9 6l6 6-6 6',
-  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z',
-  folder: 'M3 6h6l2 3h10v10H3z',
-  power: 'M12 3v8M6 7a8 8 0 1 0 12 0',
-  activity: 'M3 12h4l3-7 4 14 3-7h4',
-} as const

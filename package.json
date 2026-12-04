@@ -7,12 +7,14 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "headless": "cargo run --manifest-path scorproxy-core/Cargo.toml --bin headless",
+    "echo": "cargo run --manifest-path scorproxy-core/Cargo.toml --bin echo",
     "tauri": "tauri dev",
     "tauri:build": "tauri build",
     "check": "node tools/check.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.4"
+    "@tauri-apps/api": "^2.12.4",
+    "lucide": "^1.87.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",

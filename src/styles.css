@@ -84,6 +84,15 @@
 
 * { box-sizing: border-box; }
 
+/* Pas de curseur texte sur l'interface : il reste sur le code, les champs et la sélection. */
+body, .label, .label-sm, .btn, .rail-item, .flow-table, .msg-no, .col-label, .inspect-head, .compare-head, .repeater-line {
+  cursor: default;
+  user-select: none;
+}
+.msg-code, .msg-input, .msg-paint, .input, textarea, .error-box, input { cursor: auto; user-select: text; }
+/* Barre de défilement discrète, qui ne prend pas de largeur dans les cellules. */
+* { scrollbar-width: thin; scrollbar-color: var(--stroke-strong) transparent; }
+
 html, body, #app {
   height: 100%;
   margin: 0;
@@ -270,8 +279,17 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 /* ------------------------------- trafic + inspecteur ----------------------- */
 
 /* Journal en haut (toute la largeur), inspecteur en bas (~45 %). */
-.stack { display: grid; grid-template-rows: minmax(0, 1fr) 1px minmax(180px, 45%); min-height: 0; min-width: 0; }
 .hrule { display: block; height: 1px; background: var(--stroke); }
+.split { display: grid; min-width: 0; min-height: 0; }
+.split-x { grid-template-columns: minmax(160px, var(--split-x, 50%)) 5px minmax(160px, 1fr); }
+.split-y { grid-template-rows: minmax(0, var(--split-y, 55%)) 5px minmax(120px, 1fr); }
+.split-handle { position: relative; z-index: 3; background: var(--stroke); touch-action: none; }
+.split-handle::after { content: ''; position: absolute; inset: 0; }
+.split-handle:hover, .split-handle:focus-visible { background: var(--accent); outline: none; }
+.split-handle.vertical { cursor: col-resize; }
+.split-handle.horizontal { cursor: row-resize; }
+.stack { min-height: 0; min-width: 0; }
+
 .pane { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; overflow: hidden; }
 
 .traffic-toolbar { display: flex; align-items: center; gap: 10px; height: var(--row); padding: 0 10px 0 16px; border-bottom: 1px solid var(--stroke); flex: 0 0 auto; }
@@ -299,7 +317,14 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
   white-space: nowrap;
 }
 .flow-table th.col-id, .flow-table th.col-status, .flow-table th.col-size, .flow-table th.col-time, .flow-table th.col-sent { text-align: right; }
-.flow-table .col-id { width: 58px; }
+.flow-table col.flex { width: auto; }
+.flow-table th.right, .flow-table td.right, .flow-row .col-id, .flow-row .col-status, .flow-row .col-size, .flow-row .col-time, .flow-row .col-sent { text-align: right; }
+.flow-table th { position: relative; overflow: hidden; }
+.col-grip { position: absolute; top: 0; right: -3px; bottom: 0; width: 7px; cursor: col-resize; z-index: 2; }
+.col-grip::after { content: ''; position: absolute; top: 4px; bottom: 4px; left: 3px; width: 1px; background: transparent; }
+.col-grip:hover::after, .col-grip:focus-visible::after { background: var(--accent); }
+.col-grip:focus-visible { outline: none; }
+
 .flow-table .col-host { width: 20%; }
 .flow-table .col-method { width: 78px; }
 .flow-table .col-status { width: 74px; }
@@ -371,22 +396,47 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .tok-string { color: var(--syn-string); }
 .tok-lit { color: var(--syn-number); }
 
+.msg-view { display: grid; align-content: start; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; padding: 4px 0 24px; }
+.msg-line { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; padding: 0 14px 0 0; }
+.msg-line:hover { background: var(--surface-hover); }
+.msg-no { position: sticky; left: 0; justify-self: end; padding-right: 6px; text-align: right; font: var(--label-sm); color: var(--text-faint); background: var(--bg); border-right: 1px solid var(--hairline); user-select: none; }
+.msg-code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.msg-copy { display: none; }
+.tok-key { color: var(--syn-key); }
+.tok-string { color: var(--syn-string); }
+.tok-lit { color: var(--syn-number); }
+.tok-comment { color: var(--syn-comment); }
+.tok-keyword { color: var(--syn-keyword); }
+
 .issues { border-top: 1px solid var(--stroke); padding: 6px 16px; display: grid; gap: 4px; background: var(--bg-raised); }
 .issue { color: var(--warn); text-transform: none; letter-spacing: 0; }
 
 /* --------------------------------- repeater -------------------------------- */
 
 /* Grille en deux colonnes (un seul enfant : la requête se trouve au-dessus de la réponse). */
-.repeater-grid { display: grid; grid-template-columns: 1fr; min-height: 100%; }
-.pane-section { display: grid; grid-template-rows: auto auto auto; align-content: start; min-height: 0; }
-.pane-section.response { border-top: 1px solid var(--stroke); }
-.repeater-split .field { grid-template-rows: auto minmax(240px, 1fr); }
-.section-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 18px; border-bottom: 1px solid var(--stroke); background: var(--bg); white-space: nowrap; overflow: hidden; }
-.section-head .label-sm, .section-head .label { flex: 0 0 auto; }
-.repeater-line { display: grid; grid-template-columns: 108px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--hairline); }
+.repeater-pane { height: 100%; min-height: 0; }
+.content.repeater { display: grid; min-height: 0; overflow: hidden; }
+.repeater-grid { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.pane-section { display: grid; grid-template-rows: auto minmax(0, 1fr); align-content: stretch; min-height: 0; min-width: 0; }
+.pane-section.response { border-top: 0; }
+.pane-scroll { overflow: auto; min-height: 0; }
+.repeater-line { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-bottom: 1px solid var(--stroke); background: var(--bg-raised); min-width: 0; }
+.repeater-line.compact { height: 34px; }
+.repeater-line .method-select { width: 108px; flex: 0 0 auto; }
+.repeater-line .repeater-url { flex: 1 1 auto; min-width: 0; }
 .method-select { appearance: none; -webkit-appearance: none; font: var(--label); letter-spacing: 0.1em; }
-.repeater-split { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 16px; padding: 16px 18px 30px; }
-.editor { min-height: 320px; height: calc(100vh - 260px); max-height: 640px; }
+.msg-editor { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; height: 100%; }
+.msg-head { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px; border-bottom: 1px solid var(--stroke); background: var(--bg-raised); white-space: nowrap; overflow: hidden; }
+.msg-editbox { position: relative; min-height: 0; overflow: hidden; background: var(--bg-sunken); }
+.msg-paint, .msg-input {
+  margin: 0; padding: 8px 12px;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; tab-size: 2;
+  white-space: pre; overflow-wrap: normal; border: 0;
+}
+.msg-paint { position: absolute; inset: 0; overflow: hidden; color: var(--text); pointer-events: none; }
+.msg-input { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; overflow: auto; color: transparent; caret-color: var(--text); background: transparent; }
+.msg-input::selection { background: color-mix(in oklab, var(--accent) 45%, transparent); }
+.msg-editor.plain .editor { height: 100%; min-height: 0; }
 .response-view { overflow: auto; }
 .error-box { margin: 18px; padding: 14px; border: 1px solid color-mix(in oklab, var(--danger) 50%, transparent); color: var(--danger); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -414,3 +464,9 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 }
 
 .diag-log { margin: 0; max-width: 100%; max-height: 160px; overflow: auto; padding: 10px; border: 1px solid var(--stroke); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Inspecteur et replay : le premier volet fixe sa taille (--split-x), le second prend le reste.
+   Sans cette colonne pour la poignée, le second volet recevait une largeur nulle. */
+.split.compare, .split.repeater-grid { grid-template-columns: minmax(0, var(--split-x, 50%)) 5px minmax(0, 1fr); }
+.compare-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.compare-body { overflow: auto; min-height: 0; }
