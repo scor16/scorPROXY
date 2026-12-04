@@ -112,6 +112,8 @@ pub struct ReplayResponse {
     pub kind: BodyKind,
     pub duration_ms: f64,
     pub url: String,
+    /// Ligne de départ telle que reçue (`HTTP/1.1 200 OK`).
+    pub status_line: String,
     pub issues: Vec<String>,
 }
 

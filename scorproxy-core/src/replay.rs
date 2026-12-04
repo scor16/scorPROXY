@@ -51,6 +51,7 @@ fn system_client() -> &'static ReplayClient {
             )
             .https_or_http()
             .enable_http1()
+            .enable_http2()
             .build();
         Client::builder(TokioExecutor::new()).build(connector)
     })
@@ -68,6 +69,7 @@ fn insecure_client() -> &'static ReplayClient {
             .with_tls_config(config)
             .https_or_http()
             .enable_http1()
+            .enable_http2()
             .build();
         Client::builder(TokioExecutor::new()).build(connector)
     })
@@ -191,6 +193,8 @@ pub fn prepare(request: &ReplayRequest) -> Result<Prepared> {
         headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
     }
 
+    // L'URL annoncée est celle réellement visée (schéma complété, espaces retirés).
+    let url = uri.to_string();
     Ok(Prepared { method, uri, headers, body, insecure_tls: request.insecure_tls, url })
 }
 
@@ -244,6 +248,7 @@ async fn send_prepared(client: &ReplayClient, prepared: Prepared) -> Outcome {
                 .await
                 .map(|b| b.to_bytes().to_vec())
                 .unwrap_or_default();
+            // Latence totale : envoi + entêtes + corps (ce que montre le journal).
             Outcome {
                 status: Some(status.as_u16()),
                 reason: status.canonical_reason().unwrap_or_default().to_string(),
@@ -294,6 +299,7 @@ pub async fn send(request: ReplayRequest) -> Result<ReplayResponse> {
         return Err(Error::HttpClient(error));
     }
     let content_type = header(&outcome.headers, "content-type").unwrap_or_default().to_string();
+    let status_line = format!("{} {} {}", outcome.version, outcome.status.unwrap_or(0), outcome.reason);
     Ok(ReplayResponse {
         status: outcome.status.unwrap_or(0),
         reason: outcome.reason,
@@ -304,6 +310,7 @@ pub async fn send(request: ReplayRequest) -> Result<ReplayResponse> {
         body: base64_encode(&outcome.body),
         duration_ms: outcome.duration_ms,
         url,
+        status_line,
         issues: Vec::new(),
     })
 }
@@ -318,6 +325,7 @@ async fn send_one(prepared: Prepared) -> Outcome {
 /// replay apparaît dans le trafic avec la mention « rejeu »).
 pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture::Journal, client: &str) -> Result<ReplayResponse> {
     let prepared = prepare(&request)?;
+    let url = prepared.url.clone();
     let id = journal.next_id();
     let mut record = crate::capture::FlowRecord {
         id,
@@ -357,6 +365,7 @@ pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture:
         return Err(Error::HttpClient(error));
     }
     let content_type = header(&outcome.headers, "content-type").unwrap_or_default().to_string();
+    let status_line = format!("{} {} {}", outcome.version, outcome.status.unwrap_or(0), outcome.reason);
     Ok(ReplayResponse {
         status: outcome.status.unwrap_or(0),
         reason: outcome.reason,
@@ -366,14 +375,19 @@ pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture:
         size: outcome.body.len() as u64,
         body: base64_encode(&outcome.body),
         duration_ms: outcome.duration_ms,
-        url: request.url,
+        url: url.clone(),
+        status_line,
         issues: Vec::new(),
     })
 }
 
 fn fill_record(record: &mut crate::capture::FlowRecord, outcome: &Outcome) {
     let content_type = header(&outcome.headers, "content-type").unwrap_or_default();
-    let mut message = crate::capture::StoredMessage::new(outcome.headers.clone(), &outcome.body);
+    // Le corps est stocké tel qu'il circule (encodé) : on retire `Content-Encoding` pour que
+    // l'interface l'affiche directement, comme pour un flux capturé.
+    let mut headers = outcome.headers.clone();
+    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
+    let mut message = crate::capture::StoredMessage::new(headers.clone(), &outcome.body);
     message.duration_ms = Some(outcome.duration_ms);
     record.response = Some(crate::capture::StoredResponse {
         status: outcome.status.unwrap_or(502),

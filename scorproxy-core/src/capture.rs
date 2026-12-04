@@ -5,6 +5,7 @@
 //! exactement ce qui a été observé, sans conversion texte destructive.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -242,6 +243,9 @@ struct Inner {
 }
 
 /// Journal en mémoire borné (les `capacity` flux les plus récents).
+///
+/// Le journal détient le port de l'API locale : une relance de l'application réutilise le
+/// proxy et le journal déjà en place au lieu de repartir avec un journal vide.
 
 #[derive(Clone)]
 pub struct Journal {
@@ -252,6 +256,7 @@ pub struct Journal {
     capacity: usize,
     seq_builtin: Arc<AtomicU64>,
     seq_external: Arc<AtomicU64>,
+    listen: Arc<Mutex<Option<SocketAddr>>>,
 }
 
 impl Journal {
@@ -265,6 +270,19 @@ impl Journal {
             capacity,
             seq_builtin: Arc::new(AtomicU64::new(0)),
             seq_external: Arc::new(AtomicU64::new(0)),
+            listen: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Adresse de l'API locale publiée par une instance de l'application.
+    pub fn listen_addr(&self) -> Option<SocketAddr> {
+        self.listen.lock().ok().and_then(|slot| *slot)
+    }
+
+    /// Publie l'adresse de l'API locale (au démarrage de l'application).
+    pub fn set_listen_addr(&self, addr: SocketAddr) {
+        if let Ok(mut slot) = self.listen.lock() {
+            *slot = Some(addr);
         }
     }
 
