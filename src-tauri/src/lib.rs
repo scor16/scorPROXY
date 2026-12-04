@@ -115,6 +115,14 @@ fn process_alive(pid: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// Position logique de la fenêtre demandée par `SCORPROXY_POSITION=x,y` (points de l'écran
+/// global, origine en haut à gauche, négatif au-dessus ou à gauche).
+fn window_position() -> Option<(f64, f64)> {
+    let raw = std::env::var("SCORPROXY_POSITION").ok()?;
+    let (x, y) = raw.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
 /// Une relance repart d'un journal vide : l'instance précédente, si elle est encore vivante,
 /// garde sinon ses flux et la liste les affiche demi-vides après le redémarrage.
 async fn purge_previous_journal(journal: &scorproxy_core::capture::Journal) {
@@ -706,6 +714,8 @@ pub fn run() {
                     .title("scorPROXY")
                     .visible(std::env::var("SCORPROXY_HIDDEN").is_err())
                     .focused(true)
+                    // Position imposée au lancement : `SCORPROXY_POSITION=x,y` (écran secondaire,
+                    // captation de test). La taille reste celle par défaut.
                     .inner_size(1440.0, 900.0)
                     .min_inner_size(960.0, 640.0)
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -713,6 +723,11 @@ pub fn run() {
                     .traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0))
                     .background_color(tauri::window::Color(0, 0, 0, 255))
                     .build();
+                let built = match (built, window_position()) {
+                    (Ok(window), Some((x, y))) => window.set_position(tauri::LogicalPosition::new(x, y)).map(|_| window).map_err(|err| err.to_string()),
+                    (Ok(window), None) => Ok(window),
+                    (Err(err), _) => Err(err.to_string()),
+                };
                 let window = match built {
                     Ok(window) => window,
                     Err(err) => {
