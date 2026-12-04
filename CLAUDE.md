@@ -39,6 +39,19 @@ tools/shoot/shoot.app/Contents/MacOS/shoot --id 14380 /tmp/app.png
   (`CGS_REQUIRE_INIT`) ou renvoie `-3811` : il exige un bundle signé.
 - **Clic synthétique** (System Events) : bloqué pour l'assistant (`-25208`).
 
+## Workflow Git
+
+- Travail sur la branche `dev`, poussée sur `origin` (`https://github.com/scor16/scorPROXY.git`).
+  `main` ne reçoit que ce qui est validé.
+- **Un commit par fonctionnalité, amélioration ou correctif qui fonctionne**, dès qu'il
+  tourne. Pas de commit fourre-tout en fin de session, pas de travail perdu faute d'être
+  enregistré.
+- Tom autorise le commit et le push à chaque fonctionnalité validée : vérifier le message,
+  commiter sur `dev`, pousser, puis continuer.
+- Message à l'impératif, une ligne de résumé (« ui : modes Pretty, Too pretty et Raw »),
+  puis le pourquoi du changement en corps, et l'attribution en pied :
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+
 ## Boucle de développement
 
 ```sh
