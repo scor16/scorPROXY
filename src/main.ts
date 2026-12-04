@@ -117,11 +117,14 @@ if (app) {
     const current = bodies[view]
     if (content.firstElementChild !== current) mount(content, current)
     if (view === 'repeater') {
+      // Le repeater se redessine lui-même (chargement de flux, envoi) ; ici, on ne monte
+      // que la vue à sa première apparition. Chaque appel de `drawView` positionnait le
+      // curseur dans le champ URL, même pendant un envoi.
       if (!repeaterBody.dataset.bound) {
         repeaterBody.dataset.bound = '1'
         renderRepeater(repeaterBody)
+        window.setTimeout(focusRepeaterUrl, 30)
       }
-      window.setTimeout(focusRepeaterUrl, 30)
     } else if (view === 'settings') {
       void renderSettings(settingsBody)
     }

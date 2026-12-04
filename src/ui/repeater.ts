@@ -44,9 +44,14 @@ function paint() {
 }
 
 /** Charge un flux capturé dans l'éditeur. */
+let loadedFlow: number | null = null
+
 export async function openInRepeater(flow: Flow) {
+  // Même flux déjà chargé : le brouillon édité reste tel quel (retour dans la vue inclus).
+  if (loadedFlow === flow.id && draft) return
   try {
     acceptDraft(await api.replayDraft(flow.id))
+    loadedFlow = flow.id
   } catch (e) {
     toast(`Replay indisponible : ${e instanceof Error ? e.message : String(e)}`, 'error')
   }
@@ -67,10 +72,14 @@ function acceptDraft(request: ReplayRequest) {
   responseView = null
   result = null
   error = null
+  busy = false
   paint()
 }
 
 export function renderRepeater(target: HTMLElement) {
+  // Nouveau montage : un envoi interrompu (vue quittée pendant la requête) ne doit pas
+  // laisser le bouton désactivé pour toujours.
+  busy = false
   root = target
   target.classList.add('repeater-pane')
   render()
@@ -94,7 +103,9 @@ export async function sendDraft() {
     error = e instanceof Error ? e.message : String(e)
   } finally {
     busy = false
-    paint()
+    // Seul le volet de réponse est remplacé : remonter la requête détruirait l'éditeur et
+    // l'écoute du bouton Envoyer pendant l'envoi.
+    paintResponse()
   }
 }
 
@@ -107,8 +118,11 @@ function toRequest(): ReplayRequest {
     .filter((line) => line && !line.startsWith('#'))
     .map((line) => {
       const at = line.indexOf(':')
-      return at > 0 ? [line.slice(0, at).trim(), line.slice(at + 1).trim()] : [line, '']
+      // Chaque entête doit avoir « nom: valeur » : une ligne libre (corps collé par erreur
+      // dans le champ des entêtes) est écartée, elle n'a pas sa place sur le fil.
+      return at > 0 ? ([line.slice(0, at).trim(), line.slice(at + 1).trim()] as HeaderEntry) : null
     })
+    .filter((header): header is HeaderEntry => header != null)
   const body = draft.bodyIsBase64 ? draft.body : b64encode(fromText(draft.body))
   return { method: draft.method, url: draft.url, headers, body, insecureTls: draft.insecureTls }
 }
@@ -127,9 +141,18 @@ function render() {
     )
     return
   }
+  responseSlot = h('div', { class: 'response-slot' })
+  responseSlot.append(responsePane())
   const grid = splitter({ at: 'repeater', axis: 'x', className: 'repeater-grid' })
-  grid.paint(requestPane(draft), responsePane())
+  grid.paint(requestPane(draft), responseSlot)
   mount(root, grid)
+}
+
+/** Redessine la réponse seule : la requête et son bouton Envoyer restent en place. */
+export function paintResponse() {
+  if (!responseSlot || !draft) return
+  responseView = null
+  responseSlot.replaceChildren(responsePane())
 }
 
 /* ---------------------------------- requête -------------------------------- */
@@ -235,6 +258,8 @@ function textKind(body: string): MessageParts['kind'] {
 /* ---------------------------------- réponse -------------------------------- */
 
 let responseView: HTMLElement | null = null
+/** Emplacement du volet de réponse dans la grille (remplacé sur place à chaque envoi). */
+let responseSlot: HTMLElement | null = null
 
 function responsePane(): HTMLElement {
   // Même levier : la réponse déjà affichée est réutilisée pendant les redessins.
