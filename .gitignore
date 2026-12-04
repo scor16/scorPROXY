@@ -18,3 +18,11 @@ src-tauri/target/
 IDEA.md
 pin-solver.py
 .scratch/
+
+# Outillage compilé (voir CLAUDE.md : `swiftc -O tools/windows.swift -o tools/bin/windows`)
+tools/bin/
+
+# Outil de capture (bundle compilé : voir CLAUDE.md pour la commande de compilation)
+
+# Outil de capture compilé (source : tools/shoot.swift, voir CLAUDE.md)
+tools/shoot/shoot.app/
