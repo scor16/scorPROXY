@@ -97,11 +97,19 @@ pub struct StoredMessage {
 impl StoredMessage {
     pub fn new(headers: HeaderList, body: &[u8]) -> Self {
         let content_type = crate::model::header(&headers, "content-type").unwrap_or_default().to_string();
+        let kind = kind_of(&content_type, body);
+        // JSON structuré : le corps stocké avec sa forme lisible (indentée au-delà de la
+        // largeur utile), le message du fil reste disponible pour le replay par sa taille.
+        let readable = match (kind, std::str::from_utf8(body)) {
+            (crate::model::BodyKind::Json, Ok(text)) => crate::model::prettify_json(text).map(String::into_bytes),
+            _ => None,
+        };
+        let stored = readable.unwrap_or_else(|| body.to_vec());
         Self {
             headers,
-            body: crate::model::base64_encode(body),
+            body: crate::model::base64_encode(&stored),
             size: body.len() as u64,
-            kind: kind_of(&content_type, body),
+            kind,
             duration_ms: None,
             error: None,
         }

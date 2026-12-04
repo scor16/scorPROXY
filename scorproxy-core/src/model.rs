@@ -19,6 +19,123 @@ pub enum BodyKind {
     Binary,
 }
 
+/// Largeur (en caractères, hors indentation) au-delà de laquelle un conteneur JSON est écrit
+/// sur plusieurs lignes : un corps court reste sur une ligne, un corps structuré devient
+/// lisible. Mesure progressive : chaque conteneur est évalué au fil de l'écriture, sans
+/// construire de copie intermédiaire du corps.
+const PRETTY_WIDTH: usize = 88;
+
+#[derive(Default)]
+struct Measure {
+    /// Largeur courante (caractères hors indentation).
+    width: usize,
+    /// Largeurs au moment de l'ouverture de chaque conteneur parenté.
+    starts: Vec<usize>,
+    /// Au moins un conteneur fermé dépasse la largeur utile : le corps sera indenté.
+    overflow: bool,
+}
+
+/// Passe 1 : mesure les conteneurs sans rien écrire.
+struct MeasureFormatter(Measure);
+
+impl MeasureFormatter {
+    fn open(&mut self) {
+        self.0.starts.push(self.0.width);
+    }
+    fn close(&mut self) {
+        let start = self.0.starts.pop().unwrap_or(0);
+        let width = self.0.width - start;
+        self.0.overflow |= width > PRETTY_WIDTH;
+        self.0.width = start + width;
+    }
+    fn add(&mut self, n: usize) {
+        self.0.width += n;
+    }
+}
+
+/// Réindente un corps JSON quand un de ses conteneurs dépasse la largeur utile ; sinon il
+/// reste compact. Un corps qui n'est pas du JSON est renvoyé tel quel.
+pub fn prettify_json(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    // Formateur partagé : la mesure est relevée à la fin de l'écriture.
+    let measure = std::rc::Rc::new(std::cell::RefCell::new(MeasureFormatter(Measure::default())));
+    let mut sink = Vec::new();
+    let shared = Shared { measure: measure.clone(), inner: serde_json::ser::PrettyFormatter::default() };
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(&mut sink, shared))
+        .ok()?;
+    if !measure.borrow().0.overflow {
+        return serde_json::to_string(&value).ok();
+    }
+    // Conteneur trop large : deuxième écriture, indentée de deux espaces.
+    let measure = std::rc::Rc::new(std::cell::RefCell::new(MeasureFormatter(Measure::default())));
+    let mut sink = Vec::new();
+    let shared = Shared { measure, inner: serde_json::ser::PrettyFormatter::with_indent(b"  ") };
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(&mut sink, shared))
+        .ok()?;
+    String::from_utf8(sink).ok()
+}
+
+/// Formateur délégué : écrit avec l'indentation demandée et mesure le conteneur courant.
+struct Shared {
+    measure: std::rc::Rc<std::cell::RefCell<MeasureFormatter>>,
+    inner: serde_json::ser::PrettyFormatter<'static>,
+}
+
+impl serde_json::ser::Formatter for Shared {
+    fn begin_array<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.measure.borrow_mut().open();
+        self.inner.begin_array(writer)
+    }
+    fn end_array<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(1); // crochet fermant
+        self.measure.borrow_mut().close();
+        self.inner.end_array(writer)
+    }
+    fn begin_object<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.measure.borrow_mut().open();
+        self.inner.begin_object(writer)
+    }
+    fn end_object<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(1); // accolade fermante
+        self.measure.borrow_mut().close();
+        self.inner.end_object(writer)
+    }
+    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, first: bool) -> std::io::Result<()> {
+        if !first {
+            self.measure.borrow_mut().add(1); // virgule
+        }
+        self.inner.begin_array_value(writer, first)
+    }
+    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, first: bool) -> std::io::Result<()> {
+        if !first {
+            self.measure.borrow_mut().add(1);
+        }
+        self.inner.begin_object_key(writer, first)
+    }
+    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(2); // « : »
+        self.inner.begin_object_value(writer)
+    }
+    fn write_string_fragment<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, fragment: &str) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(fragment.chars().count());
+        self.inner.write_string_fragment(writer, fragment)
+    }
+    fn write_char_escape<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, c: serde_json::ser::CharEscape) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(2);
+        self.inner.write_char_escape(writer, c)
+    }
+    fn write_number_str<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: &str) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(value.len());
+        self.inner.write_number_str(writer, value)
+    }
+    fn write_raw_fragment<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, fragment: &str) -> std::io::Result<()> {
+        self.measure.borrow_mut().add(fragment.len());
+        self.inner.write_raw_fragment(writer, fragment)
+    }
+}
+
 /// Décide du rendu côté interface à partir du Content-Type et des octets.
 pub fn kind_of(content_type: &str, body: &[u8]) -> BodyKind {
     if body.is_empty() {
@@ -158,5 +275,27 @@ pub fn host_header(host: &str, port: u16, scheme: &str) -> String {
         host.to_string()
     } else {
         format!("{host}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prettify_json;
+
+    #[test]
+    fn json_court_reste_sur_une_ligne() {
+        assert_eq!(prettify_json(r#"{"a":1,"b":[true,null]}"#).as_deref(), Some(r#"{"a":1,"b":[true,null]}"#));
+    }
+
+    #[test]
+    fn json_large_est_indente() {
+        let long = format!(r#"{{"a":1,"long":"{}"}}"#, "x".repeat(120));
+        let out = prettify_json(&long).expect("json");
+        assert!(out.contains("\n  \"a\": 1"), "{out}");
+    }
+
+    #[test]
+    fn texte_non_json_inchange() {
+        assert_eq!(prettify_json("bonjour"), None);
     }
 }
