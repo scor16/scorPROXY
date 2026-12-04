@@ -1,8 +1,9 @@
 //! Application de bureau : démarre l'API locale (capture, replay, interface) et le proxy
 //! d'interception, puis expose les commandes utilisées par l'interface.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use scorproxy_core::{
@@ -20,6 +21,8 @@ struct AppState {
     ca_error: Arc<Mutex<Option<String>>>,
     api_addr: Arc<Mutex<Option<SocketAddr>>>,
     window: Arc<Mutex<Option<tauri::WebviewWindow>>>,
+    /// Serveur d'écho local (cible HTTP de test), démarré avec l'application.
+    echo_addr: Arc<Mutex<Option<SocketAddr>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +32,8 @@ struct ProxyState {
     running: bool,
     listen: String,
     api_url: String,
+    /// Serveur d'écho local (cible HTTP de test), vide s'il n'a pas démarré.
+    echo_url: String,
     ca_cert_path: String,
     ca_message: String,
     ca_error: Option<String>,
@@ -43,9 +48,100 @@ struct ProxyState {
     flows: usize,
 }
 
+/// État publié par une instance vivante (`~/Library/Application Support/scorPROXY/attach.json`).
+/// Une instance supplémentaire du binaire (launchd, double-clic) s'y raccorde au lieu de
+/// démarrer un second journal. Ce fichier est effacé à la sortie des processus.
+struct AttachState;
+
+impl AttachState {
+    fn path() -> std::path::PathBuf {
+        Settings::from_env()
+            .ca_dir
+            .parent()
+            .map(|parent| parent.join("attach.json"))
+            .unwrap_or_else(|| std::path::PathBuf::from("attach.json"))
+    }
+
+    /// Adresse de l'API d'une instance vivante, si le fichier est frais et que l'API répond.
+    fn peek() -> Option<SocketAddr> {
+        let raw = std::fs::read_to_string(Self::path()).ok()?;
+        let state: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let pid = state.get("pid")?.as_u64()?;
+        let addr: SocketAddr = state.get("api")?.as_str()?.parse().ok()?;
+        if !process_alive(pid) || TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err() {
+            return None;
+        }
+        Some(addr)
+    }
+
+    /// Publie l'état de cette instance (appelé dès que son API écoute).
+    fn publish(api: SocketAddr) {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let payload = serde_json::json!({ "pid": std::process::id(), "api": api.to_string() });
+        let _ = std::fs::write(path, payload.to_string());
+    }
+
+    /// Retire l'état… seulement s'il désigne encore ce processus (une instance précédente
+    /// peut s'éteindre après que la suivante a republié le fichier).
+    /// `true` si le processus qui écoute sur `addr` est encore vivant.
+    pub fn pid_alive(addr: &SocketAddr) -> bool {
+        std::net::TcpStream::connect_timeout(addr, Duration::from_millis(200)).is_ok()
+    }
+
+    fn clear() {
+        let path = Self::path();
+        let mine = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|state| state.get("pid").and_then(|pid| pid.as_u64()))
+            .map(|pid| pid == std::process::id() as u64)
+            .unwrap_or(false);
+        if mine {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn process_alive(pid: u64) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Une relance repart d'un journal vide : l'instance précédente, si elle est encore vivante,
+/// garde sinon ses flux et la liste les affiche demi-vides après le redémarrage.
+async fn purge_previous_journal(journal: &scorproxy_core::capture::Journal) {
+    if let Some(previous) = journal.listen_addr() {
+        if AttachState::pid_alive(&previous) {
+            let _ = reqwest::Client::new()
+                .delete(format!("http://{previous}/api/flows"))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
+            eprintln!("setup: journal de l'instance précédente ({previous}) purgé");
+        }
+    }
+}
+
+/// `true` si quelque chose écoute déjà sur l'adresse du proxy.
+fn proxy_port_taken(listen: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&listen, Duration::from_millis(200)).is_ok()
+}
+
 impl AppState {
     /// Démarre le proxy en tâche de fond si le port est libre ; les erreurs sont affichées
     /// dans Réglages (`caError` / journal d'état).
+    ///
+    /// Si une instance tourne déjà (proxy à l'écoute, API publiée), cette instance s'y
+    /// raccorde : même journal, même proxy, interface IPC vers le serveur existant. Deux
+    /// journaux concurrents expliquaient une liste qui « se vidait » après un redémarrage.
     fn spawn_autostart(&self) {
         let listen = match self.settings.listen_addr() {
             Ok(listen) => listen,
@@ -61,7 +157,25 @@ impl AppState {
         let proxy_slot = self.proxy.clone();
         let ca_slot = self.ca.clone();
         let ca_error = self.ca_error.clone();
+        let api_slot = self.api_addr.clone();
+        let existing_api = AttachState::peek();
         tauri::async_runtime::spawn(async move {
+            if let Some(api) = existing_api {
+                eprintln!("autostart : instance existante (API {api}), raccordement");
+                if let Ok(mut slot) = api_slot.lock() {
+                    *slot = Some(api);
+                }
+                return;
+            }
+            // Instance précédente fermée sans créer son journal ? Son API est introuvable :
+            // on la laisse s'éteindre sur le port occupé puis on démarre à neuf.
+            for _ in 0..20 {
+                if !proxy_port_taken(listen) {
+                    break;
+                }
+                // Port tenu : une instance précédente s'éteint peut-être encore.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
             let holder = AppState {
                 journal: journal.clone(),
                 settings,
@@ -70,6 +184,7 @@ impl AppState {
                 ca_error,
                 api_addr: Arc::new(Mutex::new(None)),
                 window: Arc::new(Mutex::new(None)),
+                echo_addr: Arc::new(Mutex::new(None)),
             };
             let (authority, files) = match holder.prepare_ca() {
                 Ok(pair) => pair,
@@ -159,6 +274,13 @@ impl AppState {
             running,
             listen: self.settings.listen.clone(),
             api_url,
+            echo_url: self
+                .echo_addr
+                .lock()
+                .ok()
+                .and_then(|addr| *addr)
+                .map(|addr| format!("http://{addr}"))
+                .unwrap_or_default(),
             ca_cert_path: ca_path.display().to_string(),
             ca_message,
             ca_error: self.ca_error.lock().ok().and_then(|e| e.clone()),
@@ -370,6 +492,9 @@ fn diagnostic_snapshot() -> Vec<String> {
 /// Transport principal de l'interface : `fetch` depuis `tauri://localhost` est bloqué par la
 /// WebView (« Load failed »), mais l'IPC fonctionne. La page appelle donc cette commande,
 /// qui délègue à la même logique que les routes HTTP de l'API locale.
+///
+/// Si ce processus ne détient pas le journal (relance pendant qu'une instance tourne), les
+/// routes de lecture sont relues depuis l'API de l'instance vivante : une seule vérité.
 #[tauri::command]
 async fn api_lan(
     state: tauri::State<'_, AppState>,
@@ -377,9 +502,12 @@ async fn api_lan(
 ) -> Result<serde_json::Value, String> {
     let request: scorproxy_core::api::LanRequest =
         serde_json::from_value(request).map_err(|e| format!("requête IPC invalide : {e}"))?;
+    let relay = state.journal.listen_addr();
     let app = scorproxy_core::api::AppState {
         journal: state.journal.clone(),
         ui: None,
+        relay,
+        identify: None,
     };
     let response = scorproxy_core::api::call_lan(app, request).await;
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
@@ -429,6 +557,7 @@ pub fn run() {
         ca_error: Arc::new(Mutex::new(None)),
         api_addr: Arc::new(Mutex::new(None)),
         window: Arc::new(Mutex::new(None)),
+        echo_addr: Arc::new(Mutex::new(None)),
     };
 
     // Diagnostics du pont : une page chargée par `SCORPROXY_UI_URL` (tests) envoie son
@@ -451,7 +580,7 @@ pub fn run() {
             install_ca,
             open_ca_folder,
             // Transport de données de l'interface (fetch `tauri://` bloqué par la WebView).
-            api_lan
+            api_lan,
         ])
         .setup(move |app| {
             let app_state: tauri::State<AppState> = app.state();
@@ -468,24 +597,72 @@ pub fn run() {
                 transition.spawn_autostart();
             }
 
+            // Serveur d'écho local : cible de test pour le replay (sans dépendre d'Internet).
+            // Port libre par défaut (`SCORPROXY_ECHO=127.0.0.1:<port>` pour l'imposer).
+            {
+                let listen: SocketAddr = std::env::var("SCORPROXY_ECHO")
+                    .unwrap_or_else(|_| scorproxy_core::echo::DEFAULT_ECHO.into())
+                    .parse()
+                    .unwrap_or_else(|_| scorproxy_core::echo::DEFAULT_ECHO.parse().expect("adresse d'écho"));
+                let echo_state = app_state.echo_addr.clone();
+                // Démarrage synchrone (liaison immédiate) : l'adresse est connue avant la
+                // création de la fenêtre, et la fenêtre s'ouvre à l'endroit habituel.
+                let (echo_tx, echo_rx) = std::sync::mpsc::channel();
+                tauri::async_runtime::spawn(async move {
+                    match scorproxy_core::echo::serve(listen).await {
+                        Ok(running) => {
+                            let _ = echo_tx.send(Ok(running.addr));
+                            std::mem::forget(running);
+                        }
+                        Err(err) => {
+                            let _ = echo_tx.send(Err(err.to_string()));
+                        }
+                    }
+                });
+                match echo_rx.recv_timeout(Duration::from_secs(3)) {
+                    Ok(Ok(addr)) => {
+                        eprintln!("écho : http://{addr}");
+                        if let Ok(mut slot) = echo_state.lock() {
+                            *slot = Some(addr);
+                        }
+                    }
+                    Ok(Err(err)) => eprintln!("écho indisponible sur {listen} (port occupé ?) : {err}"),
+                    Err(_) => eprintln!("écho : démarrage trop long"),
+                }
+            }
+
             // Fenêtre créée après l'API : l'interface est servie sur la même origine que
             // `/ws`, donc aucun réglage CORS à ouvrir.
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
-                let api_state = scorproxy_core::api::AppState {
-                    journal: app_state.journal.clone(),
-                    ui: Some(ui_source()),
-                };
-                let local = scorproxy_core::api::serve(api_state, SocketAddr::from(([127, 0, 0, 1], 0)))
-                    .await
-                    .map_err(|e| format!("API locale : {e}"))?;
-                let addr = local.addr;
+                // `serve` est une fonction `async` : elle n'effectue aucun travail réel avant
+                // son premier point d'attente. L'appeler depuis `block_on` aurait donc donné
+                // un `block_on` quasi synchrone (et bloqué l'exécuteur asynchrone de Tauri
+                // juste après la création de la fenêtre). On attend l'adresse réelle.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let journal = app_state.journal.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = scorproxy_core::api::AppState { journal, ui: Some(ui_source()), relay: None, identify: None };
+                    // Jamais de relais ici : ce serveur EST la source (sinon boucle sur soi).
+                    match scorproxy_core::api::serve(state, SocketAddr::from(([127, 0, 0, 1], 0))).await {
+                        Ok(local) => {
+                            let _ = tx.send(Ok(local.addr));
+                            // L'API doit vivre tant que l'application tourne.
+                            std::mem::forget(local);
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(format!("API locale : {err}")));
+                        }
+                    }
+                });
+                let addr = rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| "API locale : démarrage trop long".to_string())??;
+                AttachState::publish(addr);
                 if let Some(state) = handle.try_state::<AppState>() {
                     if let Ok(mut slot) = state.api_addr.lock() {
                         *slot = Some(addr);
                     }
-                    // L'API doit vivre tant que l'application tourne.
-                    std::mem::forget(local);
                 }
                 // En développement, Vite sert l'interface (:1420). En production, l'API
                 // embarquée sert `dist/` ; la surcharge permet de la voir sans fenêtre
@@ -497,6 +674,15 @@ pub fn run() {
                 // `dist/` compilés sont servis par l'origine locale de Tauri.
                 // Origine locale de Tauri : seule origine « locale » pour l'IPC et le
                 // protocole `tauri://`. `SCORPROXY_UI_URL` (tests) pointe une page servie.
+                // Une relance repart d'un journal vide : il n'y a qu'un journal par instance,
+                // et l'ancien (encore serv) est purgé avant que le nouveau prenne la main.
+                purge_previous_journal(&app_state.journal).await;
+                // L'interface passe par le protocole interne de Tauri (`tauri://localhost`) :
+                // c'est la seule origine locale autorisée pour les commandes IPC. Servie en
+                // HTTP par l'API (tests, captures hors de l'application), elle s'y rattache
+                // par fetch, avec les mêmes données.
+                // Interface par l'origine Tauri (`tauri://localhost`) : seule origine autorisée
+                // pour les commandes IPC. Servie en HTTP, elle se rattache par fetch (tests).
                 let url = match std::env::var("SCORPROXY_UI_URL") {
                     Ok(url) => WebviewUrl::External(url.parse()?),
                     Err(_) => WebviewUrl::App("index.html".into()),
@@ -566,6 +752,8 @@ pub fn run() {
         .expect("échec du démarrage de scorPROXY")
         .run(|app, event| {
             if let RunEvent::Exit = event {
+                // `attach.json` n'est pas effacé : une relance doit retrouver l'ancienne
+                // instance pour purger l'ancien journal au lieu d'en ouvrir un second.
                 let state: tauri::State<AppState> = app.state();
                 let running = state.proxy.lock().ok().and_then(|mut p| p.take());
                 if let Some(running) = running {
