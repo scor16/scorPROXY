@@ -120,6 +120,16 @@ function paintBody(text: string): Node {
   return paintValues(text)
 }
 
+/**
+ * Ligne de départ (`GET /chemin HTTP/1.1`, `HTTP/1.1 200 OK`) : la méthode ou le code de
+ * statut est coloré, la cible et la version restent lisibles.
+ */
+function paintStartLine(line: string): Node {
+  const at = line.indexOf(' ')
+  if (at <= 0) return paintValues(line)
+  return h('span', {}, h('span', { class: 'tok-keyword' }, line.slice(0, at)), paintValues(line.slice(at)))
+}
+
 /** Une entête du fil : le nom reste lisibles, la valeur est colorée. */
 function paintHeader(line: string): Node {
   const at = line.indexOf(':')
@@ -135,13 +145,15 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
   const plain = mode === 'raw'
   const aligned = mode === 'fancy'
   const rows: Array<[string, Node]> = []
-  rows.push([parts.start, plain ? document.createTextNode(parts.start) : paintValues(parts.start)])
+  rows.push([parts.start, plain ? document.createTextNode(parts.start) : paintStartLine(parts.start)])
   for (const [name, value] of parts.headers) {
     const text = aligned ? `${name.padEnd(26, ' ')}${value}` : `${name}: ${value}`
     rows.push([text, plain ? document.createTextNode(text) : paintHeader(text)])
   }
   rows.push(['', document.createTextNode('')])
-  const body = aligned ? prettyBody(parts) : parts.body
+  // Pretty : le corps JSON arrive déjà lisible du journal (ou de l'écho) ; un JSON resté
+  // compact est reformaté ici. Too pretty applique en plus l'alignement des entêtes.
+  const body = prettyBody(parts, aligned)
   if (body.length) {
     for (const line of body.split('\n')) rows.push([line, plain ? document.createTextNode(line) : paintBody(line)])
   }
@@ -149,11 +161,20 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
   return root
 }
 
-/** JSON indenté sur deux espaces ; les autres corps restent tels quels. */
-function prettyBody(parts: MessageParts): string {
-  if (parts.kind !== 'json') return parts.body
+/**
+ * JSON indenté sur deux espaces. Un objet ou un tableau d'une seule ligne sans caractère
+ * d'échappement (« corps compact », jusqu'à 88 caractères) reste sur une ligne ; tout le
+ * reste est reformaté. Les autres corps restent tels quels.
+ */
+const COMPACT_JSON = /^\s*(\{|\[)[^\n]*$/
+
+function prettyBody(parts: MessageParts, force = false): string {
+  if (parts.kind !== 'json' || COMPACT_JSON.test(parts.body)) return parts.body
   try {
-    return JSON.stringify(JSON.parse(parts.body), null, 2)
+    const value: unknown = JSON.parse(parts.body)
+    const flat = JSON.stringify(value)
+    if (!force && flat.length <= 88 && flat === parts.body.trim()) return parts.body
+    return JSON.stringify(value, null, 2)
   } catch {
     return parts.body
   }
