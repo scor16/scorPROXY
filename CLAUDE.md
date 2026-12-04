@@ -42,7 +42,8 @@ tools/shoot/shoot.app/Contents/MacOS/shoot --id 14380 /tmp/app.png
 ## Workflow Git
 
 - Travail sur la branche `dev`, poussée sur `origin` (`https://github.com/scor16/scorPROXY.git`).
-  `main` ne reçoit que ce qui est validé.
+- **La fusion sur `main` est décidée par Tom** : ne jamais fusionner ni pousser `main` sans son
+  accord explicite pour ce merge précis.
 - **Un commit par fonctionnalité, amélioration ou correctif qui fonctionne**, dès qu'il
   tourne. Pas de commit fourre-tout en fin de session, pas de travail perdu faute d'être
   enregistré.
