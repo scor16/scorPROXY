@@ -69,6 +69,7 @@ export function splitMessage(text: string, kind: BodyKind, binary = false): Mess
   const headers: Array<[string, string]> = []
   for (; index < lines.length; index++) {
     const line = lines[index]
+    // Ligne vide ou ligne sans « nom: valeur » : le corps commence ici (lignes vides ignorées).
     if (!line.trim()) {
       index++
       break
@@ -92,49 +93,41 @@ export function messageText(parts: MessageParts): string {
 
 /* ------------------------------- coloration -------------------------------- */
 
-const VALUES =
-  /"(?:\\.|[^"\\])*"|\/\/[^\n]*|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|&[a-z#0-9]+;/gi
+/** Ligne de départ : la méthode (ou le statut) en bleu, la cible et la version en blanc. */
+function paintStartLine(line: string): Node {
+  const at = line.indexOf(' ')
+  if (at <= 0) return document.createTextNode(line)
+  return h('span', {}, h('span', { class: 'tok-key' }, line.slice(0, at)), line.slice(at))
+}
 
-/** Colore une ligne sans distinguer les noms : valeurs d'entêtes, corps JSON, URL, balises. */
-function paintValues(text: string): DocumentFragment {
+/** Un fragment d'une ligne JSON, coloré par type (clé, chaîne, nombre, littéral). */
+const JSON_TOKEN = /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g
+
+function paintJson(text: string): Node {
   const fragment = document.createDocumentFragment()
   let index = 0
-  for (const match of text.matchAll(VALUES)) {
+  for (const match of text.matchAll(JSON_TOKEN)) {
     const at = match.index ?? 0
     if (at > index) fragment.append(text.slice(index, at))
-    const token = match[0]
-    let cls = 'tok-lit'
-    if (token.startsWith('"')) cls = 'tok-string'
-    else if (token.startsWith('//')) cls = 'tok-comment'
-    else if (token.startsWith('&')) cls = 'tok-keyword'
-    fragment.append(h('span', { class: cls }, token))
-    index = at + token.length
+    const [, string, colon, number] = match
+    if (string) {
+      fragment.append(h('span', { class: colon ? 'tok-key' : 'tok-string' }, string), colon ?? '')
+    } else {
+      const token = match[0]
+      const cls = token === 'true' || token === 'false' || token === 'null' ? 'tok-keyword' : 'tok-lit'
+      fragment.append(h('span', { class: cls }, number ?? token))
+    }
+    index = at + match[0].length
   }
   fragment.append(text.slice(index))
   return fragment
 }
 
-/** Corps d'une ligne : vide si la ligne est vide, sinon coloration des valeurs. */
-function paintBody(text: string): Node {
-  if (!text.trim()) return document.createTextNode('')
-  return paintValues(text)
-}
-
-/**
- * Ligne de départ (`GET /chemin HTTP/1.1`, `HTTP/1.1 200 OK`) : la méthode ou le code de
- * statut est coloré, la cible et la version restent lisibles.
- */
-function paintStartLine(line: string): Node {
-  const at = line.indexOf(' ')
-  if (at <= 0) return paintValues(line)
-  return h('span', {}, h('span', { class: 'tok-keyword' }, line.slice(0, at)), paintValues(line.slice(at)))
-}
-
-/** Une entête du fil : le nom reste lisibles, la valeur est colorée. */
+/** Entête : le nom en bleu, la valeur en blanc, sans autre couleur. */
 function paintHeader(line: string): Node {
   const at = line.indexOf(':')
-  if (at <= 0) return paintValues(line)
-  return h('span', {}, h('span', { class: 'tok-key' }, line.slice(0, at)), paintValues(line.slice(at)))
+  if (at <= 0) return document.createTextNode(line)
+  return h('span', {}, h('span', { class: 'tok-key' }, line.slice(0, at)), line.slice(at))
 }
 
 /* --------------------------------- lecture --------------------------------- */
@@ -145,17 +138,18 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
   const plain = mode === 'raw'
   const aligned = mode === 'fancy'
   const rows: Array<[string, Node]> = []
-  rows.push([parts.start, plain ? document.createTextNode(parts.start) : paintStartLine(parts.start)])
+  rows.push([parts.start, paintStartLine(parts.start)])
   for (const [name, value] of parts.headers) {
     const text = aligned ? `${name.padEnd(26, ' ')}${value}` : `${name}: ${value}`
     rows.push([text, plain ? document.createTextNode(text) : paintHeader(text)])
   }
   rows.push(['', document.createTextNode('')])
-  // Pretty : le corps JSON arrive déjà lisible du journal (ou de l'écho) ; un JSON resté
-  // compact est reformaté ici. Too pretty applique en plus l'alignement des entêtes.
-  const body = prettyBody(parts, aligned)
+  // Pretty : le corps JSON est reformaté selon sa largeur (même règle que le journal).
+  // Raw garde le corps tel qu'il a été reçu.
+  const body = plain ? parts.body : prettyBody(parts)
   if (body.length) {
-    for (const line of body.split('\n')) rows.push([line, plain ? document.createTextNode(line) : paintBody(line)])
+    const json = !plain && parts.kind === 'json'
+    for (const text of body.split('\n')) rows.push([text, json ? paintJson(text) : document.createTextNode(text)])
   }
   rows.forEach(([text, node], index) => root.append(line(index + 1, text, node)))
   return root
@@ -166,15 +160,32 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
  * d'échappement (« corps compact », jusqu'à 88 caractères) reste sur une ligne ; tout le
  * reste est reformaté. Les autres corps restent tels quels.
  */
-const COMPACT_JSON = /^\s*(\{|\[)[^\n]*$/
+/**
+ * Même règle que la réindentation du journal : un conteneur JSON au-delà de 88 caractères
+ * est écrit sur plusieurs lignes, un corps court reste sur une ligne. S'applique au trafic
+ * comme au replay (le replay ne passe pas par le journal).
+ */
+const JSON_WIDTH = 88
 
-function prettyBody(parts: MessageParts, force = false): string {
-  if (parts.kind !== 'json' || COMPACT_JSON.test(parts.body)) return parts.body
+/** Largeur du plus large conteneur d'une valeur JSON (sans indentation). */
+function widestContainer(value: unknown): number {
+  if (Array.isArray(value)) {
+    const inner = value.reduce((max, item) => Math.max(max, widestContainer(item)), 0)
+    return Math.max(JSON.stringify(value).length, inner ? inner + 2 : 0)
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+    const inner = entries.reduce((max, [key, item]) => Math.max(max, JSON.stringify(key).length + widestContainer(item) + 3), 0)
+    return Math.max(JSON.stringify(value).length, inner ? inner + 2 : 0)
+  }
+  return JSON.stringify(value)?.length ?? 0
+}
+
+function prettyBody(parts: MessageParts): string {
+  if (parts.kind !== 'json') return parts.body
   try {
     const value: unknown = JSON.parse(parts.body)
-    const flat = JSON.stringify(value)
-    if (!force && flat.length <= 88 && flat === parts.body.trim()) return parts.body
-    return JSON.stringify(value, null, 2)
+    return widestContainer(value) > JSON_WIDTH ? JSON.stringify(value, null, 2) : JSON.stringify(value)
   } catch {
     return parts.body
   }
@@ -218,7 +229,18 @@ export function MessageEditor(options: EditorOptions): HTMLElement {
     area.addEventListener('input', () => options.onInput(area.value))
     return h('section', { class: 'msg-editor plain' }, head, area)
   }
-  const area = h('textarea', { class: 'msg-input mono', attrs: { spellcheck: 'false', wrap: 'off' } })
+  const area = h('textarea', {
+    class: 'msg-input mono',
+    attrs: { spellcheck: 'false', wrap: 'off', title: 'Ligne de départ, entêtes, ligne vide, corps' },
+  })
+  // Une entête tapée en premier (avant la ligne de départ) se perdrait à l'envoi : on la garde.
+  area.addEventListener('paste', (event) => {
+    const text = event.clipboardData?.getData('text/plain') ?? ''
+    if (!text.includes('\n') || area.selectionStart > 0) return
+    event.preventDefault()
+    area.setRangeText(text.trimEnd(), 0, 0, 'end')
+    area.dispatchEvent(new Event('input'))
+  })
   const paintLayer = h('pre', { class: 'msg-paint mono', attrs: { 'aria-hidden': 'true' } })
   area.value = options.value
   const repaint = () => paintLayer.replaceChildren(colored(options))
@@ -240,16 +262,26 @@ export function MessageEditor(options: EditorOptions): HTMLElement {
  * compris) pour que le curseur du champ transparent tombe sur le bon caractère.
  */
 function colored(options: EditorOptions): DocumentFragment {
-  const text = options.value
   const fragment = document.createDocumentFragment()
-  const firstBlank = (text.indexOf('\n\n') + 1) || text.length
-  let index = 0
-  for (const raw of text.split('\n')) {
-    if (index === 0) fragment.append(paintValues(raw))
-    else if (index < firstBlank) fragment.append(paintHeader(raw))
-    else fragment.append(paintBody(raw))
+  const lines = options.value.split('\n')
+  // Même frontière que `splitMessage` : la ligne de départ, puis les entêtes, puis le corps.
+  let inHeaders = true
+  lines.forEach((raw, index) => {
+    if (index === 0) {
+      fragment.append(paintStartLine(raw))
+    } else if (!inHeaders || !raw.trim()) {
+      inHeaders = false
+      fragment.append(document.createTextNode(raw))
+    } else {
+      const at = raw.indexOf(':')
+      if (at <= 0) {
+        inHeaders = false
+        fragment.append(document.createTextNode(raw))
+      } else {
+        fragment.append(paintHeader(raw))
+      }
+    }
     fragment.append(document.createTextNode('\n'))
-    index += raw.length + 1
-  }
+  })
   return fragment
 }

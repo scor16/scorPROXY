@@ -22,7 +22,7 @@ pub enum BodyKind {
 /// Largeur (en caractères, hors indentation) au-delà de laquelle un conteneur JSON est écrit
 /// sur plusieurs lignes : un corps court reste sur une ligne, un corps structuré devient
 /// lisible. Mesure progressive : chaque conteneur est évalué au fil de l'écriture, sans
-/// construire de copie intermédiaire du corps.
+/// construire de copie intermédiaire du corps. Même valeur côté interface (`message.ts`).
 const PRETTY_WIDTH: usize = 88;
 
 #[derive(Default)]
