@@ -362,6 +362,14 @@ async fn stop_proxy(state: tauri::State<'_, AppState>) -> Result<ProxyState, Str
     Ok(state.snapshot())
 }
 
+/// Glisse la fenêtre depuis l'interface. Sur macOS, `-webkit-app-region: drag` dans une page
+/// WebKit ne suffit pas : le glissement passe par cette commande, appelée au geste sur la
+/// barre de titre.
+#[tauri::command]
+fn start_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 /// Rejoue une requête éditée vers l'origine (fonctionne même proxy arrêté).
 #[tauri::command]
 async fn send_replay(request: ReplayRequest) -> Result<ReplayResponse, String> {
@@ -585,6 +593,7 @@ pub fn run() {
             start_proxy,
             stop_proxy,
             send_replay,
+            start_drag,
             install_ca,
             open_ca_folder,
             // Transport de données de l'interface (fetch `tauri://` bloqué par la WebView).

@@ -12,7 +12,7 @@ try {
   document.documentElement.dataset.theme = 'dark'
 }
 import { api, connectEvents } from './lib/api'
-import { getProxyState, startProxy, stopProxy } from './lib/desktop'
+import { getProxyState, startDrag, startProxy, stopProxy } from './lib/desktop'
 import { applyEvent, replaceFlows, subscribe, state } from './state/store'
 import type { ServerEvent } from './types'
 import { renderDetail } from './ui/detail'
@@ -32,6 +32,12 @@ let view: View = (() => {
 if (app) {
 
   const topbar = h('header', { class: 'topbar', attrs: { 'data-tauri-drag-region': '' } })
+  // Glissement de la fenêtre au geste sur la barre (hors boutons et champs).
+  topbar.addEventListener('pointerdown', (event) => {
+    const target = event.target as HTMLElement
+    if (event.button !== 0 || target.closest('button, input, select, a')) return
+    void startDrag()
+  })
   const rail = h('nav', { class: 'rail', attrs: { 'aria-label': 'Navigation' } })
   const content = h('main', { class: 'content' })
   const toastBox = h('div', { class: 'toast', attrs: { role: 'status' } })

@@ -63,6 +63,13 @@ export async function lanCall<T>(path: string, method: 'GET' | 'DELETE' | 'POST'
   return api.core.invoke<T>('api_lan', { request: { path, method, body: body ?? null } })
 }
 
+/** Glissement de la fenêtre depuis la barre de titre (macOS : la page ne peut pas le faire). */
+export async function startDrag(): Promise<void> {
+  const api = tauri()
+  if (!api) return
+  await api.core.invoke('start_drag').catch(() => {})
+}
+
 export async function installCa(): Promise<string> {
   const api = tauri()
   if (!api) throw new Error('fonction disponible uniquement dans l’application de bureau')
