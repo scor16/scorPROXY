@@ -7,6 +7,7 @@ pub mod api;
 pub mod capture;
 pub mod certs;
 pub mod codec;
+pub mod echo;
 pub mod error;
 pub mod model;
 pub mod proxy;

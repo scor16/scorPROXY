@@ -40,5 +40,6 @@ regex = "1.13.1"
 webpki-roots = "1.0.10"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-[dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+
+[dev-dependencies]

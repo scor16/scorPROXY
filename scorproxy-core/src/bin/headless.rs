@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )
     .await?;
-    let local = api::serve(AppState { journal, ui: None }, api_addr).await?;
+    let local = api::serve(AppState::new(journal, None), api_addr).await?;
     println!("proxy   : http://{proxy_addr}");
     println!("API     : http://{}", local.addr);
 

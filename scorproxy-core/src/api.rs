@@ -34,6 +34,32 @@ pub struct AppState {
     pub journal: Journal,
     /// Interface embarquée (`None` : API seule).
     pub ui: Option<StaticSource>,
+    /// Instance vivante dont dépendent les lectures (`None` : journal local).
+    pub relay: Option<SocketAddr>,
+    /// Réception des bilans de la page (`POST /scorproxy/api`).
+    pub identify: Option<IdentifySink>,
+}
+
+impl AppState {
+    /// État lié à un journal local.
+    pub fn new(journal: Journal, ui: Option<StaticSource>) -> Self {
+        Self { journal, ui, relay: None, identify: None }
+    }
+}
+
+/// Lit une route GET sur l'API d'une instance vivante et renvoie son corps JSON.
+async fn read_from(addr: SocketAddr, path: &str) -> Option<Vec<u8>> {
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("http://{addr}{path}"))
+        .timeout(std::time::Duration::from_secs(35))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.bytes().await.ok().map(|bytes| bytes.to_vec())
 }
 
 pub fn router(state: AppState) -> Router {
@@ -45,7 +71,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/replay", axum::routing::post(send_replay))
         .route("/ws", get(ws_handler))
         // Long-polling du journal (le WebSocket est indisponible sur l'origine `tauri://`).
-        .route("/api/events", get(poll_events));
+        .route("/api/events", get(poll_events))
+        // Dépôt des bilans de la page (tests, pilotage).
+        .route("/scorproxy/api", axum::routing::post(identify));
     if state.ui.is_some() {
         app = app.fallback(get(static_asset));
     }
@@ -112,8 +140,14 @@ fn is_local(host: &str) -> bool {
 
 /* -------------------------------- routes ------------------------------------ */
 
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true }))
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    // `listen` : l'adresse du proxy, pour une interface rattachée (aucun IPC disponible).
+    let _ = state;
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "listen": crate::settings::Settings::from_env().listen,
+    }))
 }
 
 async fn list(State(state): State<AppState>) -> Json<Value> {
@@ -162,6 +196,26 @@ pub struct LanRequest {
     body: Value,
 }
 
+impl LanRequest {
+    /// Chemin demandé, requête comprise (`/api/events?after=12`).
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// Hand-off vers l'état de pilotage de l'application de bureau (y compris les résultats de
+/// test déposés par la page d'une *autre* instance, servie par cette API).
+type IdentifySink = Arc<dyn Fn(Value) + Send + Sync>;
+
+async fn identify(State(state): State<AppState>, body: String) -> axum::response::Response {
+    // La page envoie du JSON en `text/plain` (requête simple, sans pré-vol CORS).
+    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    if let Some(sink) = &state.identify {
+        sink(parsed);
+    }
+    axum::http::StatusCode::NO_CONTENT.into_response()
+}
+
 pub async fn call_lan(state: AppState, request: LanRequest) -> Response {
     api_lan(State(state), Json(request)).await
 }
@@ -170,10 +224,35 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
     let method = request.method.unwrap_or_else(|| "GET".into());
     let path = request.path.split('?').next().unwrap_or("").to_string();
     match (method.as_str(), path.as_str()) {
-        ("GET", "/api/flows") => Json(serde_json::to_value(state.journal.summaries()).unwrap_or(Value::Null)).into_response(),
+        // `/api/flows?ids=3,1` : seuls ces flux, dans cet ordre (repli d'une vue distante).
+        ("GET", "/api/flows") => {
+            let ids = request
+                .path
+                .split_once("ids=")
+                .and_then(|(_, rest)| rest.split('&').next())
+                .map(|list| {
+                    list.split(',')
+                        .filter_map(|value| value.trim().parse::<u64>().ok())
+                        .collect::<Vec<_>>()
+                });
+            let summaries: Vec<crate::capture::FlowSummary> = match ids {
+                Some(ids) => {
+                    let all = state.journal.summaries();
+                    ids.iter().filter_map(|id| all.iter().find(|flow| flow.id == *id).cloned()).collect()
+                }
+                None => state.journal.summaries(),
+            };
+            Json(serde_json::to_value(summaries).unwrap_or(Value::Null)).into_response()
+        }
         ("DELETE", "/api/flows") => {
             state.journal.clear();
             StatusCode::NO_CONTENT.into_response()
+        }
+        ("GET", "/api/events") if state.relay.is_some() => {
+            match read_from(state.relay.unwrap(), &request.path).await {
+                Some(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+                None => (StatusCode::BAD_GATEWAY, "instance vivante injoignable").into_response(),
+            }
         }
         ("GET", "/api/events") => {
             let after = request
@@ -332,8 +411,10 @@ async fn static_asset(
     } else {
         "index.html"
     };
+    // Pas de cache : une nouvelle version doit être servie dès le démarrage.
+    let cache = (axum::http::header::CACHE_CONTROL, "no-store");
     match source(path).or_else(|| source("index.html")) {
-        Some((bytes, mime)) => ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Some((bytes, mime)) => ([(axum::http::header::CONTENT_TYPE, mime), cache], bytes).into_response(),
         None => (StatusCode::NOT_FOUND, "introuvable").into_response(),
     }
 }
@@ -352,6 +433,7 @@ pub async fn serve(state: AppState, listen: SocketAddr) -> Result<LocalApi> {
     let addr = listener.local_addr().map_err(Error::Io)?;
     let app = router(state);
     let task = tokio::spawn(async move {
+        eprintln!("api: écoute sur {addr}");
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "API locale arrêtée");
         }
