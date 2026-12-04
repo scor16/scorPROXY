@@ -257,6 +257,8 @@ pub struct Journal {
     seq_builtin: Arc<AtomicU64>,
     seq_external: Arc<AtomicU64>,
     listen: Arc<Mutex<Option<SocketAddr>>>,
+    /// Copie disque de l'historique d'événements (interface en rechargement à chaud).
+    history_path: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl Journal {
@@ -271,6 +273,19 @@ impl Journal {
             seq_builtin: Arc::new(AtomicU64::new(0)),
             seq_external: Arc::new(AtomicU64::new(0)),
             listen: Arc::new(Mutex::new(None)),
+            history_path: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Copie de l'historique sur disque : l'interface dev (Vite, rechargement à chaud) relit
+    /// les événements perdus entre deux rechargements, sans redémarrer le proxy.
+    pub fn keep_history_on_disk(&self, path: std::path::PathBuf) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, "");
+        if let Ok(mut slot) = self.history_path.lock() {
+            *slot = Some(path);
         }
     }
 
@@ -300,6 +315,18 @@ impl Journal {
     /// Notifie les abonnés et alimente l'historique (borne glissante de 2 000 événements).
     fn publish(&self, event: Event) {
         let seq = self.history_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(slot) = self.history_path.lock() {
+            if let Some(path) = slot.as_ref() {
+                use std::io::Write;
+                let mut line = serde_json::to_value(&event).unwrap_or_default();
+                if let serde_json::Value::Object(map) = &mut line {
+                    map.insert("seq".into(), serde_json::Value::from(seq));
+                }
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        }
         {
             let mut history = self.history.lock().expect("historique");
             history.push_back((seq, event.clone()));

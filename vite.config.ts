@@ -3,8 +3,8 @@ import { defineConfig } from 'vite'
 /**
  * L'interface est statique : elle est servie par l'API locale de scorPROXY, qui l'embarque
  * dans le binaire (voir `src-tauri/build.rs`). En développement, Vite la sert sur :1420 et
- * relaie `/api` et `/ws` vers le proxy lancé en mode headless
- * (`cargo run --bin headless`, API sur :1421).
+ * relaie `/api` et `/ws` vers un proxy permanent (`npm run proxy:dev`, API sur :1421), pour
+ * garder le journal entre deux rechargements à chaud.
  */
 export default defineConfig({
   clearScreen: false,

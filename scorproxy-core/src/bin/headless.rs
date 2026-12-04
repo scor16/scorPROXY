@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use scorproxy_core::{
     api::{self, AppState},
+    echo,
     capture::Journal,
     certs::{self, CaConfig},
     proxy,
@@ -38,6 +39,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", certs::describe(&files, &settings.ca_config()));
 
     let journal = Journal::new(settings.max_flows, 4_096);
+    // Dev avec rechargement à chaud de l'interface : les événements survivent au rechargement
+    // de la page (elle repart de `/api/events?after=0` sur un serveur qui n'a pas bougé).
+    if let Ok(path) = std::env::var("SCORPROXY_EVENTS_FILE") {
+        journal.keep_history_on_disk(std::path::PathBuf::from(path));
+    }
     let running = proxy::run(
         proxy_addr,
         authority,
@@ -51,11 +57,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let local = api::serve(AppState::new(journal, None), api_addr).await?;
+    // Cible de test locale, comme dans l'application : l'écho répond en HTTP clair.
+    let echo_listen: SocketAddr = std::env::var("SCORPROXY_ECHO")
+        .unwrap_or_else(|_| echo::DEFAULT_ECHO.into())
+        .parse()
+        .unwrap_or_else(|_| echo::DEFAULT_ECHO.parse().expect("adresse d'écho"));
+    let echo_running = echo::serve(echo_listen).await.ok();
     println!("proxy   : http://{proxy_addr}");
     println!("API     : http://{}", local.addr);
+    println!("écho    : http://{echo_listen}");
 
     tokio::signal::ctrl_c().await?;
     running.stop().await;
     local.stop();
+    if let Some(echo) = echo_running {
+        echo.stop();
+    }
     Ok(())
 }

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "proxy:dev": "SCORPROXY_EVENTS_FILE=/tmp/scorproxy-events.jsonl cargo run --release --manifest-path scorproxy-core/Cargo.toml --bin headless",
     "build": "tsc --noEmit && vite build",
     "headless": "cargo run --manifest-path scorproxy-core/Cargo.toml --bin headless",
     "echo": "cargo run --manifest-path scorproxy-core/Cargo.toml --bin echo",
