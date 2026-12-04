@@ -39,6 +39,22 @@ tools/shoot/shoot.app/Contents/MacOS/shoot --id 14380 /tmp/app.png
   (`CGS_REQUIRE_INIT`) ou renvoie `-3811` : il exige un bundle signé.
 - **Clic synthétique** (System Events) : bloqué pour l'assistant (`-25208`).
 
+## Boucle de développement
+
+```sh
+npm run proxy:dev   # terminal 1 : proxy :8080, API :1421, écho :8888, historique sur disque
+npm run tauri       # terminal 2 : interface par Vite (:1420), rechargement à chaud
+```
+
+- Une sauvegarde TS/CSS recharge l'interface sans reconstruire l'app. Les changements Rust
+  recompilent et relancent l'application.
+- `SCORPROXY_EVENTS_FILE` (posé par `proxy:dev`) recopie les événements : l'interface
+  rechargée relit l'historique au lieu d'afficher une liste vide.
+- Placement de la fenêtre : `SCORPROXY_POSITION=-2165,-1080` place l'application sur le
+  troisième écran (coordonnées globales, voir `swift tools/windows.swift`).
+- La version packagée reste la seule à valider les permissions, l'IPC de l'application et
+  l'empaquetage : rejouer `npx tauri build` avant une livraison.
+
 ## Pilotage et test
 
 - L'interface de l'application passe par l'origine Tauri (`tauri://localhost`) : c'est la
