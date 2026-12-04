@@ -128,7 +128,9 @@ export function connectEvents(
         // Cause lisible : `TypeError: Load failed` ne dit pas si c'est l'origine, la
         // politique ou le réseau ; une sonde sépare les cas.
         diagnostics.push(`poll échec après ${Math.round(performance.now() - lastStart)} ms`)
-        const hint = await diagnoseFetchFailure()
+        // Pas de sonde réseau externe : deux `fetch` vers 127.0.0.1:1 et l'origine cassent
+        // l'interface servie par l'API de l'app (requêtes refusées par le garde CORS).
+        const hint = isDesktop() ? 'transport IPC' : await diagnoseFetchFailure()
         const reason = error instanceof Error ? error.message : String(error)
         onStatus('offline', `${reason} (${hint})`.slice(0, 90))
         await new Promise((resolve) => setTimeout(resolve, Math.min(5000, 300 * 2 ** failures)))

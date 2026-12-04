@@ -70,6 +70,8 @@ export interface ReplayResponse {
   kind: BodyKind
   durationMs: number
   url: string
+  /** Ligne de départ telle que reçue (`HTTP/1.1 200 OK`). */
+  statusLine: string
   issues: string[]
 }
 

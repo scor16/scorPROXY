@@ -71,6 +71,18 @@ function insertionPoint(flows: FlowSummary[], seq: number): number {
   return lo
 }
 
+/**
+ * Diagnostic (console et Réglages) : toute mutation du journal qui *réduit* la liste est
+ * tracée avec sa pile d'appel. Installé une fois.
+ */
+export const trail: string[] = []
+function trace(what: string, before: number, after: number) {
+  const line = `${new Date().toISOString().slice(11, 23)} ${what} : ${before} → ${after} flux`
+  trail.push(line)
+  if (trail.length > 200) trail.shift()
+  if (after < before) console.debug(`[store] ${line}`, new Error().stack)
+}
+
 /** Reconstruit l'index à partir d'une position (coût O(n − at)). */
 function reindexFrom(at: number) {
   for (let i = Math.max(0, at); i < state.flows.length; i++) state.flowsIndex.set(state.flows[i].id, i)
@@ -89,6 +101,7 @@ export function upsertFlow(flow: FlowSummary) {
 }
 
 export function replaceFlows(flows: FlowSummary[]) {
+  trace('replaceFlows', state.flows.length, flows.length)
   state.flows = [...flows].sort((a, b) => a.seq - b.seq)
   state.flowsIndex.clear()
   reindexFrom(0)
@@ -96,13 +109,18 @@ export function replaceFlows(flows: FlowSummary[]) {
 }
 
 export function removeFlow(id: number) {
+  trace(`removeFlow ${id}`, state.flows.length, state.flows.length - 1)
   state.flows = state.flows.filter((flow) => flow.id !== id)
   state.flowsIndex.clear()
   reindexFrom(0)
-  emit(['flows', ...(state.selected === id ? (['selected'] as const) : [])])
+  if (state.selected === id) state.selected = null
+  emit(['flows', ...(state.selected === id || state.selected == null ? (['selected'] as const) : [])])
 }
 
 export function selectFlow(id: number | null) {
+  // Une sélection orpheline (flux supprimé, vidage, rechargement) est ignorée : l'inspecteur
+  // ne passe jamais en chargement puis en erreur pour un flux absent.
+  if (id != null && !state.flowsIndex.has(id)) return
   setState('selected', id)
 }
 
@@ -121,12 +139,16 @@ export function applyEvent(event: ServerEvent) {
       removeFlow(event.id)
       break
     case 'flows-cleared':
+      trace(`événement flows-cleared`, state.flows.length, 0)
       state.flows = []
       state.flowsIndex.clear()
+      state.selected = null
       emit(['flows', 'selected'])
       break
   }
 }
+
+
 
 /** Filtre texte simple : plusieurs mots = ET logique sur méthode + URL + statut. */
 export function visibleFlows(): FlowSummary[] {
