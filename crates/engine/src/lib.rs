@@ -86,9 +86,12 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
                     .ok_or("paramètre `request` attendu")?,
             )
             .map_err(|e| format!("requête de replay invalide : {e}"))?;
-            let response = scorproxy_core::replay::send(request)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Le rejeu est journalisé via la commande et la notification d'état du journal :
+            // le moteur envoie lui-même un signal aux abonnés (interface, canal).
+            let response =
+                scorproxy_core::replay::replay_and_record(request, &state.journal, "app")
+                    .await
+                    .map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(response).unwrap_or(Value::Null))
         }
         "replay.draft" => {
