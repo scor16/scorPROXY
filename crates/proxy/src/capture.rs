@@ -81,7 +81,7 @@ pub fn status_text(code: u16) -> &'static str {
 }
 
 /// Message HTTP stocké : entêtes ordonnés + corps brut (base64) + télémétrie.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMessage {
     pub headers: HeaderList,
@@ -124,7 +124,7 @@ impl StoredMessage {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredResponse {
     pub status: u16,
@@ -135,7 +135,7 @@ pub struct StoredResponse {
 }
 
 /// Ligne compacte du journal (sans les corps).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowSummary {
     pub id: u64,
@@ -166,7 +166,7 @@ impl FlowSummary {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Flow {
     #[serde(flatten)]

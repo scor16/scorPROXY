@@ -267,7 +267,7 @@ pub struct ReplayRequest {
     pub line: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayResponse {
     pub status: u16,

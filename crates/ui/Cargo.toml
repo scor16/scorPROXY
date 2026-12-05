@@ -1,0 +1,25 @@
+[package]
+name = "scorproxy-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Interface native de scorPROXY (egui, sans webview)"
+
+[lib]
+name = "scorproxy_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scorproxy-ui"
+path = "src/main.rs"
+
+[dependencies]
+scorproxy-core = { workspace = true }
+scorproxy-engine = { path = "../engine" }
+serde_json.workspace = true
+tokio.workspace = true
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

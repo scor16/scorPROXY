@@ -26,5 +26,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 
+# egui (interface native, sans webview). eframe 0.38 demande `pollster ^1.0`, absent de
+# l'index de crates.io consulté ici : la version est épinglée à la révision publique.
+eframe = "0.38"
+
 # Qualité (CLI de développement).
 clap = { version = "4", features = ["derive"] }
