@@ -113,24 +113,30 @@ pub fn traffic(
                     Some(code) if code >= 400 => theme.warn,
                     _ => theme.text_secondary,
                 };
-                let row = ui.add_sized(
-                    [ui.available_width(), 18.0],
-                    egui::Button::new(
-                        RichText::new(text)
-                            .font(egui::FontId::monospace(12.0))
-                            .color(color),
-                    )
-                    .selected(selected_row)
-                    .frame(false)
-                    .fill(if selected_row {
-                        theme.selected
-                    } else {
-                        Color32::TRANSPARENT
-                    }),
+                // Zone cliquable explicite : toute la largeur de la ligne, curseur main.
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 20.0),
+                    egui::Sense::click(),
                 );
-                if row.clicked() {
+                if selected_row {
+                    ui.painter().rect_filled(rect, 0.0, theme.selected);
+                } else if response.hovered() {
+                    ui.painter().rect_filled(rect, 0.0, theme.hover);
+                }
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(8.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    &text,
+                    egui::FontId::monospace(12.0),
+                    color,
+                );
+                if response.clicked() {
                     action = Some(Action::SelectFlow(flow.id));
                 }
+                let row = response;
                 row.context_menu(|ui| {
                     if ui.button("Supprimer").clicked() {
                         action = Some(Action::DeleteFlow(flow.id));
