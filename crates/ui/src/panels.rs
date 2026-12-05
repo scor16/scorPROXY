@@ -75,6 +75,11 @@ pub fn traffic(
     });
     ui.separator();
 
+    let header = format!(
+        "{:<5}{:<20}{:<9}{:<34}{:<10}{:<12}{:<10}",
+        "ID", "HOST", "METHOD", "PATH & QUERY", "STATUT", "TAILLE", "TEMPS"
+    );
+
     let needle = filter.trim().to_ascii_lowercase();
     let rows: Vec<&FlowSummary> = data
         .flows
@@ -87,10 +92,12 @@ pub fn traffic(
         .id_salt("replay-tab-edit")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.monospace(RichText::new(header).small().color(theme.text_muted));
+            ui.separator();
             for flow in rows {
                 let selected_row = selected == Some(flow.id);
                 let text = format!(
-                    "{:>4}  {:<26} {:<7} {:<40} {:>4} {:>9} {:>10}",
+                    "{:<5}{:<20}{:<9}{:<34}{:<10}{:<12}{:<10}",
                     flow.id,
                     short(&flow.host, 26),
                     flow.method,
@@ -106,8 +113,21 @@ pub fn traffic(
                     Some(code) if code >= 400 => theme.warn,
                     _ => theme.text_secondary,
                 };
-                let row =
-                    ui.selectable_label(selected_row, RichText::new(text).monospace().color(color));
+                let row = ui.add_sized(
+                    [ui.available_width(), 18.0],
+                    egui::Button::new(
+                        RichText::new(text)
+                            .font(egui::FontId::monospace(12.0))
+                            .color(color),
+                    )
+                    .selected(selected_row)
+                    .frame(false)
+                    .fill(if selected_row {
+                        theme.selected
+                    } else {
+                        Color32::TRANSPARENT
+                    }),
+                );
                 if row.clicked() {
                     action = Some(Action::SelectFlow(flow.id));
                 }
