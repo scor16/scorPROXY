@@ -548,6 +548,66 @@ pub fn replay_params(request: &ReplayRequest) -> serde_json::Value {
     json!({ "request": request })
 }
 
+/// Vue texte de l'interface : ce qu'un agent lit par `ui.inspect` pour vérifier le rendu
+/// sans capture d'écran (même rôle que `inspect_document` chez Wordcraft).
+pub fn describe_view(
+    data: &PanelData,
+    panel: &str,
+    selected: Option<u64>,
+    filter: &str,
+    detail: Option<&Flow>,
+) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = data
+        .flows
+        .iter()
+        .rev()
+        .map(|flow| {
+            json!({
+                "id": flow.id,
+                "method": flow.method,
+                "host": flow.host,
+                "target": flow.target,
+                "status": flow.status,
+                "size": flow.response_size,
+                "ms": flow.duration_ms.map(|value| (value * 10.0).round() / 10.0),
+                "selected": selected == Some(flow.id),
+            })
+        })
+        .collect();
+    let tabs: Vec<serde_json::Value> = data
+        .tabs
+        .iter()
+        .map(|tab| {
+            json!({
+                "flow": tab.flow_id,
+                "title": tab.title,
+                "active": data.active_tab == Some(tab.flow_id),
+                "request_first_line": tab.request.lines().next().unwrap_or_default(),
+                "request_lines": tab.request.lines().count(),
+                "status": tab.result.as_ref().map(|result| result.status),
+                "error": tab.error,
+                "busy": tab.busy,
+            })
+        })
+        .collect();
+    json!({
+        "panel": panel,
+        "flows": rows,
+        "filter": filter,
+        "selected": selected,
+        "inspector": detail.map(|flow| json!({
+            "id": flow.summary.id,
+            "request_first_line": flow.request_start,
+            "request_headers": flow.request.headers.len(),
+            "response_first_line": flow.response_start,
+            "response_headers": flow.response.as_ref().map(|response| response.message.headers.len()),
+        })),
+        "tabs": tabs,
+        "active_tab": data.active_tab,
+        "toast": data.toast.as_ref().map(|(text, error)| json!({ "text": text, "error": error })),
+    })
+}
+
 /// Événement de capture → données des panels (une entrée par flux, la plus récente en tête).
 pub fn apply_event(data: &mut PanelData, event: &Event) {
     match event {

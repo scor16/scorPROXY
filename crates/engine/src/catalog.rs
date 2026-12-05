@@ -63,6 +63,16 @@ pub const REGISTRY: &[CommandSpec] = &[
         params: &[],
     },
     CommandSpec {
+        id: "ui.publish",
+        summary: "L'interface publie la vue texte qu'elle affiche (vérification sans capture).",
+        params: &[("view", "vue texte (objet JSON)")],
+    },
+    CommandSpec {
+        id: "ui.inspect",
+        summary: "Dernière vue texte publiée par l'interface.",
+        params: &[],
+    },
+    CommandSpec {
         id: "ui.panel",
         summary: "Change le panneau actif (traffic, replay, settings).",
         params: &[("panel", "nom du panneau")],

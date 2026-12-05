@@ -25,6 +25,8 @@ pub struct AppState {
     pub proxy: Mutex<Option<RunningProxy>>,
     pub echo: Mutex<Option<SocketAddr>>,
     pub panel: Mutex<String>,
+    /// Dernière vue texte publiée par l'interface (`ui.inspect`).
+    pub view: Mutex<Value>,
 }
 
 impl AppState {
@@ -36,6 +38,7 @@ impl AppState {
             proxy: Mutex::new(None),
             echo: Mutex::new(None),
             panel: Mutex::new("traffic".into()),
+            view: Mutex::new(Value::Null),
         })
     }
 
@@ -99,6 +102,21 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
             demo::seed(&state.journal);
             Ok(json!({ "flows": state.journal.len() }))
         }
+        "ui.publish" => {
+            let view = params
+                .get("view")
+                .cloned()
+                .ok_or("paramètre `view` attendu")?;
+            if let Ok(mut slot) = state.view.lock() {
+                *slot = view;
+            }
+            Ok(json!({ "published": true }))
+        }
+        "ui.inspect" => Ok(state
+            .view
+            .lock()
+            .map(|view| view.clone())
+            .unwrap_or(Value::Null)),
         "ui.panel" => {
             let panel = params
                 .get("panel")

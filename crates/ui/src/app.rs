@@ -220,6 +220,30 @@ impl App {
         }
     }
 
+    /// Publie la vue texte (`ui.inspect`) : l'interface se laisse inspecter sans capture.
+    fn publish_view(&mut self) {
+        let Ok(data) = self.data.lock() else { return };
+        let view = panels::describe_view(
+            &data,
+            self.panel.id(),
+            self.selected,
+            &self.filter,
+            self.detail.as_ref(),
+        );
+        drop(data);
+        let state = self.state.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(runtime) = runtime {
+            let _ = runtime.block_on(execute(
+                &state,
+                "ui.publish",
+                &serde_json::json!({ "view": view }),
+            ));
+        }
+    }
+
     /// Rafraîchit l'état du moteur (proxy, compteurs).
     fn read_state(&mut self) {
         let state = self.state.clone();
@@ -452,5 +476,6 @@ impl eframe::App for App {
         if let Some(action) = requested {
             self.dispatch(action, ctx);
         }
+        self.publish_view();
     }
 }
