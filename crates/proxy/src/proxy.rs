@@ -43,8 +43,6 @@ pub struct ProxyConfig {
 pub struct RunningProxy {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
-    /// Identifiant, pour le diagnostic (le runtime vit dans la tâche du proxy).
-    runtime: Option<u64>,
 }
 
 impl RunningProxy {
@@ -171,7 +169,6 @@ async fn run_with_listener_on(
     Ok(RunningProxy {
         shutdown: Some(shutdown_tx),
         task,
-        runtime: None,
     })
 }
 
