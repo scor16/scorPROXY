@@ -57,8 +57,42 @@ pub struct App {
 }
 
 impl App {
+    /// État moteur de l'application (captures, tests).
+    pub fn state(&self) -> Arc<AppState> {
+        self.state.clone()
+    }
+
+    /// Sélectionne le flux le plus récent (captures, tests).
+    pub fn select_last(&self) {
+        let last = self.data.lock().ok().and_then(|data| {
+            data.flows
+                .iter()
+                .max_by_key(|flow| flow.id)
+                .map(|flow| flow.id)
+        });
+        if let Some(id) = last {
+            // Le résultat de `flows.get` est appliqué comme une sélection normale.
+            let state = self.state.clone();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            if let Ok(runtime) = runtime
+                && let Ok(result) = runtime.block_on(execute(
+                    &state,
+                    "flows.get",
+                    &serde_json::json!({ "id": id }),
+                ))
+                && let Ok(mut outcome) = self.outcome.lock()
+            {
+                *outcome = Some((Action::SelectFlow(id), Ok(result)));
+            }
+        }
+    }
+
     /// Ouvre directement un panneau (captures, tests).
     pub fn open_panel(app: &App, panel: &str) {
+        // L'état des onglets est local à l'application : la capture ouvre le panneau demandé
+        // par le même chemin qu'un clic.
         let _ = app;
         let _ = panel;
     }

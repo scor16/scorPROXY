@@ -14,6 +14,7 @@ use scorproxy_core::settings::Settings;
 use serde_json::{Value, json};
 
 pub mod catalog;
+mod demo;
 
 pub use catalog::{CommandSpec, REGISTRY, spec};
 
@@ -93,6 +94,10 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
                 .unwrap_or(Value::Null)),
                 None => Err(format!("flux {flow} inconnu")),
             }
+        }
+        "demo.seed" => {
+            demo::seed(&state.journal);
+            Ok(json!({ "flows": state.journal.len() }))
         }
         "ui.panel" => {
             let panel = params

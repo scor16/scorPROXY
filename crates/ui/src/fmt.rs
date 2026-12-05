@@ -77,12 +77,17 @@ fn push(job: &mut LayoutJob, text: &str, color: Color32) {
     );
 }
 
+/// Termine la ligne courante.
+fn newline(job: &mut LayoutJob) {
+    job.append("\n", 0.0, TextFormat::default());
+}
+
 /// Une ligne d'entête (`Nom: valeur`), nom en couleur de clé.
 pub fn header_line(job: &mut LayoutJob, name: &str, value: &str, theme: &Theme) {
     push(job, &header_case(name), theme.syn_key);
     push(job, ": ", theme.text_secondary);
     push(job, value, theme.text);
-    job.append("\n", 0.0, TextFormat::default());
+    newline(job);
 }
 
 /// Ligne de départ : méthode ou statut en bleu clair, version en bleu foncé.
@@ -97,9 +102,12 @@ pub fn start_line(job: &mut LayoutJob, line: &str, theme: &Theme) {
         } else {
             theme.text
         };
+        if at > 0 {
+            push(job, " ", theme.text);
+        }
         push(job, word, color);
-        job.append(" ", 0.0, TextFormat::default());
     }
+    newline(job);
 }
 
 /// Corps : JSON coloré, formulaire `clé=valeur`, texte simple ; corps vide ignoré.
@@ -183,9 +191,12 @@ fn paint_json_line(job: &mut LayoutJob, line: &str, theme: &Theme) {
 }
 
 fn json(job: &mut LayoutJob, text: &str, theme: &Theme) {
-    for line in text.split('\n') {
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (at, line) in lines.iter().enumerate() {
         paint_json_line(job, line, theme);
-        job.append("\n", 0.0, TextFormat::default());
+        if at + 1 < lines.len() {
+            newline(job);
+        }
     }
 }
 

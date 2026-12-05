@@ -58,6 +58,11 @@ pub const REGISTRY: &[CommandSpec] = &[
         params: &[("request", "requête de rejeu (objet JSON)")],
     },
     CommandSpec {
+        id: "demo.seed",
+        summary: "Injecte trois flux de démonstration (JSON, formulaire, 404) dans le journal.",
+        params: &[],
+    },
+    CommandSpec {
         id: "ui.panel",
         summary: "Change le panneau actif (traffic, replay, settings).",
         params: &[("panel", "nom du panneau")],

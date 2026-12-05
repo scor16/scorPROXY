@@ -31,6 +31,21 @@ fn main() {
         options,
         Box::new(move |cc| {
             let inner = scorproxy_ui::App::new(state);
+            if panel != "vide" {
+                // Flux de démonstration : la capture montre l'inspecteur avec un vrai flux.
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                if let Ok(runtime) = runtime {
+                    let _ = runtime.block_on(scorproxy_engine::execute(
+                        &inner.state(),
+                        "demo.seed",
+                        &serde_json::Value::Null,
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                inner.select_last();
+            }
             if panel == "replay" {
                 scorproxy_ui::App::open_panel(&inner, "replay");
             } else if panel == "settings" {

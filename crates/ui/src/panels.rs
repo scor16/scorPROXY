@@ -84,6 +84,7 @@ pub fn traffic(
         .collect();
 
     egui::ScrollArea::both()
+        .id_salt("replay-tab-edit")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for flow in rows {
@@ -187,6 +188,7 @@ pub fn inspector(ui: &mut Ui, detail: Option<&Flow>, theme: &Theme) -> Option<Ac
         );
         scroll_job(
             left,
+            "request",
             &fmt::message_job(&flow.request_start, &flow.request, theme),
             theme,
         );
@@ -199,7 +201,12 @@ pub fn inspector(ui: &mut Ui, detail: Option<&Flow>, theme: &Theme) -> Option<Ac
                 .color(theme.text_muted),
         );
         match &flow.response {
-            Some(response) => scroll_job(right, &fmt::response_job(response, theme), theme),
+            Some(response) => scroll_job(
+                right,
+                "response",
+                &fmt::response_job(response, theme),
+                theme,
+            ),
             None => centered(right, "Réponse en attente", theme),
         }
     });
@@ -276,6 +283,7 @@ pub fn replay(ui: &mut Ui, data: &mut PanelData, theme: &Theme) -> Option<Action
         let left = &mut columns[0];
         left.set_width(half);
         egui::ScrollArea::both()
+            .id_salt("replay-edit")
             .auto_shrink([false, false])
             .show(left, |ui| {
                 ui.add(
@@ -306,7 +314,12 @@ pub fn replay(ui: &mut Ui, data: &mut PanelData, theme: &Theme) -> Option<Action
                 duration_ms: Some(result.duration_ms),
                 error: None,
             };
-            scroll_job(right, &fmt::message_job(&start, &message, theme), theme);
+            scroll_job(
+                right,
+                "replay-response",
+                &fmt::message_job(&start, &message, theme),
+                theme,
+            );
         } else {
             centered(right, "Ctrl + Entrée pour envoyer", theme);
         }
@@ -362,8 +375,9 @@ fn row(ui: &mut Ui, label: &str, value: &str, theme: &Theme) {
 }
 
 /// Zone défilante d'un job coloré, en lecture seule (sélectionnable).
-fn scroll_job(ui: &mut Ui, job: &egui::text::LayoutJob, theme: &Theme) {
+fn scroll_job(ui: &mut Ui, salt: &str, job: &egui::text::LayoutJob, theme: &Theme) {
     egui::ScrollArea::both()
+        .id_salt(salt)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.add(
