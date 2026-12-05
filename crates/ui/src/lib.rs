@@ -5,6 +5,7 @@
 //! action vérifiable par la CLI et le canal de contrôle.
 
 pub mod app;
+pub mod editor;
 pub mod fmt;
 pub mod panels;
 pub mod theme;

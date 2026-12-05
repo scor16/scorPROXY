@@ -13,6 +13,11 @@ use eframe::egui;
 use scorproxy_core::settings::Settings;
 use scorproxy_engine::AppState;
 
+thread_local! {
+    /// Second onglet à ouvrir après la première action (une action en attente à la fois).
+    static SECOND: std::cell::RefCell<Option<u64>> = const { std::cell::RefCell::new(None) };
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args
@@ -45,11 +50,21 @@ fn main() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 inner.select_last();
+                if panel == "replay" {
+                    // Second onglet pour vérifier la barre d'onglets.
+                    let ids: Vec<u64> = scorproxy_ui::App::flow_ids(&inner);
+                    if let Some(id) = ids.first().copied() {
+                        scorproxy_ui::App::open_replay(&inner, id);
+                    }
+                    // Une seule action en attente à la fois : le second onglet est ouvert
+                    // à l'image suivante.
+                    if let Some(id) = ids.get(1).copied() {
+                        SECOND.with(|slot| *slot.borrow_mut() = Some(id));
+                    }
+                }
             }
-            if panel == "replay" {
-                scorproxy_ui::App::open_panel(&inner, "replay");
-            } else if panel == "settings" {
-                scorproxy_ui::App::open_panel(&inner, "settings");
+            if panel == "replay" || panel == "settings" {
+                scorproxy_ui::App::open_panel(&inner, &panel);
             }
             cc.egui_ctx.request_repaint();
             Ok(Box::new(Shot {
@@ -57,6 +72,7 @@ fn main() {
                 path: path.clone(),
                 requested: false,
                 done: Arc::new(Mutex::new(false)),
+                frames: 0,
             }))
         }),
     )
@@ -68,13 +84,24 @@ struct Shot {
     path: String,
     requested: bool,
     done: Arc<Mutex<bool>>,
+    frames: u32,
 }
 
 impl eframe::App for Shot {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.inner.update(ctx, frame);
-        // Trois images : le temps que l'état du moteur et le journal arrivent.
-        if !self.requested {
+        self.frames += 1;
+        if self.frames == 3
+            && let Some(id) = SECOND.with(|slot| slot.borrow_mut().take())
+        {
+            scorproxy_ui::App::open_replay(&self.inner, id);
+        }
+        // La fenêtre reste vivante jusqu'à la capture : sans demande de redessin, egui
+        // s'endort après la première image.
+        ctx.request_repaint();
+        // Quelques images : le temps que l'état du moteur, le journal et les onglets
+        // demandés par la capture arrivent.
+        if !self.requested && self.frames > 6 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             self.requested = true;
         }

@@ -69,6 +69,16 @@ impl App {
         self.state.clone()
     }
 
+    /// Identifiants des flux présents, du plus ancien au plus récent (captures, tests).
+    pub fn flow_ids(&self) -> Vec<u64> {
+        self.state
+            .journal
+            .summaries()
+            .iter()
+            .map(|flow| flow.id)
+            .collect()
+    }
+
     /// Sélectionne le flux le plus récent (captures, tests).
     pub fn select_last(&self) {
         let last = self.data.lock().ok().and_then(|data| {
@@ -96,12 +106,41 @@ impl App {
         }
     }
 
-    /// Ouvre directement un panneau (captures, tests).
+    /// Ouvre directement un panneau (captures, tests) et, pour le replay, un onglet sur le
+    /// flux indiqué.
     pub fn open_panel(app: &App, panel: &str) {
-        // L'état des onglets est local à l'application : la capture ouvre le panneau demandé
-        // par le même chemin qu'un clic.
-        let _ = app;
-        let _ = panel;
+        let target = match panel {
+            "replay" => Some(Panel::Replay),
+            "settings" => Some(Panel::Settings),
+            "traffic" => Some(Panel::Traffic),
+            _ => None,
+        };
+        if let Some(target) = target
+            && let Ok(mut slot) = app.outcome.lock()
+        {
+            *slot = Some((
+                Action::SetPanel(target.id().to_string()),
+                Ok(serde_json::Value::Null),
+            ));
+        }
+    }
+
+    /// Ouvre un onglet de replay sur un flux (captures, tests).
+    pub fn open_replay(app: &App, flow_id: u64) {
+        let state = app.state.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(runtime) = runtime
+            && let Ok(result) = runtime.block_on(execute(
+                &state,
+                "replay.draft",
+                &serde_json::json!({ "id": flow_id }),
+            ))
+            && let Ok(mut slot) = app.outcome.lock()
+        {
+            *slot = Some((Action::OpenReplay(flow_id), Ok(result)));
+        }
     }
 
     /// Construit l'application autour d'un état moteur partagé (même instance que la CLI ou
@@ -164,6 +203,13 @@ impl App {
                 if let Ok(flow) = serde_json::from_value::<scorproxy_core::capture::Flow>(value) {
                     self.detail = Some(flow);
                 }
+            }
+            (Action::SetPanel(panel), _) => {
+                self.panel = match panel.as_str() {
+                    "replay" => Panel::Replay,
+                    "settings" => Panel::Settings,
+                    _ => Panel::Traffic,
+                };
             }
             (Action::DeleteFlow(_) | Action::ClearFlows, _) => {
                 self.selected = None;

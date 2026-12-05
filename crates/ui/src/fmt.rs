@@ -64,8 +64,13 @@ fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+/// Ajoute un morceau coloré, sans retour à la ligne.
+pub fn plain_line(job: &mut LayoutJob, text: &str, color: Color32) {
+    push(job, text, color);
+}
+
 /// Ajoute un morceau coloré.
-fn push(job: &mut LayoutJob, text: &str, color: Color32) {
+pub fn push(job: &mut LayoutJob, text: &str, color: Color32) {
     job.append(
         text,
         0.0,
@@ -78,7 +83,7 @@ fn push(job: &mut LayoutJob, text: &str, color: Color32) {
 }
 
 /// Termine la ligne courante.
-fn newline(job: &mut LayoutJob) {
+pub fn newline(job: &mut LayoutJob) {
     job.append("\n", 0.0, TextFormat::default());
 }
 

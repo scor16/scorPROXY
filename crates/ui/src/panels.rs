@@ -282,18 +282,12 @@ pub fn replay(ui: &mut Ui, data: &mut PanelData, theme: &Theme) -> Option<Action
     ui.columns(2, |columns| {
         let left = &mut columns[0];
         left.set_width(half);
-        egui::ScrollArea::both()
-            .id_salt("replay-edit")
-            .auto_shrink([false, false])
-            .show(left, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut tab.request)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(20)
-                        .code_editor(),
-                );
-            });
+        crate::editor::MessageEditor {
+            text: &mut tab.request,
+            salt: "replay-edit",
+            rows: 20,
+        }
+        .show(left, theme);
         let right = &mut columns[1];
         right.set_width(half);
         right.label(
