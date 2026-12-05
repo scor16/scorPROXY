@@ -7,15 +7,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{
-    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::model::{BodyKind, HeaderList, kind_of};
+use crate::model::{kind_of, BodyKind, HeaderList};
 
 pub fn now_millis() -> i64 {
     SystemTime::now()
@@ -96,12 +96,16 @@ pub struct StoredMessage {
 
 impl StoredMessage {
     pub fn new(headers: HeaderList, body: &[u8]) -> Self {
-        let content_type = crate::model::header(&headers, "content-type").unwrap_or_default().to_string();
+        let content_type = crate::model::header(&headers, "content-type")
+            .unwrap_or_default()
+            .to_string();
         let kind = kind_of(&content_type, body);
         // JSON structuré : le corps stocké avec sa forme lisible (indentée au-delà de la
         // largeur utile), le message du fil reste disponible pour le replay par sa taille.
         let readable = match (kind, std::str::from_utf8(body)) {
-            (crate::model::BodyKind::Json, Ok(text)) => crate::model::prettify_json(text).map(String::into_bytes),
+            (crate::model::BodyKind::Json, Ok(text)) => {
+                crate::model::prettify_json(text).map(String::into_bytes)
+            }
             _ => None,
         };
         let stored = readable.unwrap_or_else(|| body.to_vec());
@@ -317,7 +321,11 @@ impl Journal {
     /// le client envoie le dernier numéro qu'il a vu (`after`).
     pub fn history_since(&self, after: u64) -> Vec<(u64, Event)> {
         let history = self.history.lock().expect("historique");
-        history.iter().filter(|(seq, _)| *seq > after).cloned().collect()
+        history
+            .iter()
+            .filter(|(seq, _)| *seq > after)
+            .cloned()
+            .collect()
     }
 
     /// Notifie les abonnés et alimente l'historique (borne glissante de 2 000 événements).
@@ -330,7 +338,11 @@ impl Journal {
                 if let serde_json::Value::Object(map) = &mut line {
                     map.insert("seq".into(), serde_json::Value::from(seq));
                 }
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
                     let _ = writeln!(file, "{line}");
                 }
             }
@@ -386,9 +398,13 @@ impl Journal {
             }
         }
         self.emit(if failed {
-            Event::FlowFailed { flow: summary.clone() }
+            Event::FlowFailed {
+                flow: summary.clone(),
+            }
         } else {
-            Event::FlowCompleted { flow: summary.clone() }
+            Event::FlowCompleted {
+                flow: summary.clone(),
+            }
         });
         summary
     }
@@ -419,7 +435,12 @@ impl Journal {
 
     pub fn summaries(&self) -> Vec<FlowSummary> {
         let inner = self.inner.lock().expect("journal");
-        inner.order.iter().filter_map(|id| inner.flows.get(id)).map(FlowRecord::summary).collect()
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.flows.get(id))
+            .map(FlowRecord::summary)
+            .collect()
     }
 
     /// Corps bruts d'un flux (pour le replay), base64 comme dans l'API.
@@ -428,16 +449,30 @@ impl Journal {
         let record = inner.flows.get(&id)?;
         Some((
             record.request.raw(),
-            record.response.as_ref().map(|r| r.message.raw()).unwrap_or_default(),
+            record
+                .response
+                .as_ref()
+                .map(|r| r.message.raw())
+                .unwrap_or_default(),
         ))
     }
 
     pub fn records(&self) -> Vec<FlowRecord> {
         let inner = self.inner.lock().expect("journal");
-        inner.order.iter().filter_map(|id| inner.flows.get(id)).cloned().collect()
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.flows.get(id))
+            .cloned()
+            .collect()
     }
 
     pub fn len(&self) -> usize {
         self.inner.lock().expect("journal").order.len()
+    }
+
+    /// Le journal est vide (aucun flux conservé).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }

@@ -10,7 +10,7 @@
 
 use std::io::{Read, Write};
 
-use crate::model::{HeaderList, header};
+use crate::model::{header, HeaderList};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
@@ -80,7 +80,9 @@ pub fn decode(encoding: Encoding, body: Vec<u8>) -> Result<Vec<u8>, String> {
                 .map_err(|e| format!("brotli : {e}"))?;
             Ok(out)
         }
-        Encoding::Zstd => zstd::stream::decode_all(body.as_slice()).map_err(|e| format!("zstd : {e}")),
+        Encoding::Zstd => {
+            zstd::stream::decode_all(body.as_slice()).map_err(|e| format!("zstd : {e}"))
+        }
     }
 }
 
@@ -103,13 +105,17 @@ pub fn encode(encoding: Encoding, body: Vec<u8>) -> Result<Vec<u8>, String> {
             writer.finish().map_err(|e| e.to_string())?;
         }
         Encoding::Brotli => {
-            let params = brotli::enc::BrotliEncoderParams { quality: 3, ..Default::default() };
+            let params = brotli::enc::BrotliEncoderParams {
+                quality: 3,
+                ..Default::default()
+            };
             brotli::BrotliCompress(&mut body.as_slice(), &mut out, &params)
                 .map_err(|e| format!("brotli : {e}"))?;
         }
-        Encoding::Zstd => out = zstd::stream::encode_all(body.as_slice(), 1).map_err(|e| e.to_string())?,
+        Encoding::Zstd => {
+            out = zstd::stream::encode_all(body.as_slice(), 1).map_err(|e| e.to_string())?
+        }
         Encoding::Identity => unreachable!(),
     }
     Ok(out)
 }
-

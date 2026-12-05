@@ -7,23 +7,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
     extract::{
-        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, State,
     },
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
+    Json, Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::capture::{Event, Journal};
 use crate::error::{Error, Result};
-use crate::model::{ReplayRequest, base64_decode, replay_from_record};
+use crate::model::{base64_decode, replay_from_record, ReplayRequest};
 use crate::replay;
 
 /// Source des fichiers de l'interface : chemin relatif → (octets, type MIME).
@@ -43,7 +43,12 @@ pub struct AppState {
 impl AppState {
     /// État lié à un journal local.
     pub fn new(journal: Journal, ui: Option<StaticSource>) -> Self {
-        Self { journal, ui, relay: None, identify: None }
+        Self {
+            journal,
+            ui,
+            relay: None,
+            identify: None,
+        }
     }
 }
 
@@ -81,15 +86,17 @@ pub fn router(state: AppState) -> Router {
     // `http://127.0.0.1:<port>` : cross-origin, donc des en-têtes CORS explicites sont
     // indispensables (sans eux le navigateur rejette la réponse, même en 200).
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|origin: &axum::http::HeaderValue, _| {
-            let origin = origin.to_str().unwrap_or_default().to_ascii_lowercase();
-            origin.starts_with("tauri://")
-                || origin.starts_with("http://tauri.localhost")
-                || origin
-                    .split_once("://")
-                    .map(|(_, rest)| is_local(strip_port(rest)))
-                    .unwrap_or(false)
-        }))
+        .allow_origin(AllowOrigin::predicate(
+            |origin: &axum::http::HeaderValue, _| {
+                let origin = origin.to_str().unwrap_or_default().to_ascii_lowercase();
+                origin.starts_with("tauri://")
+                    || origin.starts_with("http://tauri.localhost")
+                    || origin
+                        .split_once("://")
+                        .map(|(_, rest)| is_local(strip_port(rest)))
+                        .unwrap_or(false)
+            },
+        ))
         .allow_methods(Any)
         .allow_headers(Any);
     // `security_guard` vérifie Host/Origin ; il doit s'exécuter AVANT le CORS pour que le
@@ -109,8 +116,12 @@ async fn security_guard(request: axum::extract::Request, next: axum::middleware:
         "API {} {} host={:?} origin={:?}",
         request.method(),
         request.uri().path(),
-        headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok()),
-        headers.get(axum::http::header::ORIGIN).and_then(|h| h.to_str().ok())
+        headers
+            .get(axum::http::header::HOST)
+            .and_then(|h| h.to_str().ok()),
+        headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|h| h.to_str().ok())
     );
     let host_ok = headers
         .get(axum::http::header::HOST)
@@ -120,13 +131,20 @@ async fn security_guard(request: axum::extract::Request, next: axum::middleware:
         .get(axum::http::header::ORIGIN)
         .and_then(|o| o.to_str().ok())
         .is_none_or(|origin| {
-            let authority = origin.split_once("://").map(|(_, rest)| rest).unwrap_or(origin);
+            let authority = origin
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or(origin);
             is_local(strip_port(authority.trim_end_matches('/')))
         });
     if host_ok && origin_ok {
         next.run(request).await
     } else {
-        (StatusCode::FORBIDDEN, "origine refusée : API locale uniquement").into_response()
+        (
+            StatusCode::FORBIDDEN,
+            "origine refusée : API locale uniquement",
+        )
+            .into_response()
     }
 }
 
@@ -135,7 +153,10 @@ fn strip_port(host: &str) -> &str {
 }
 
 fn is_local(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "tauri.localhost")
+    matches!(
+        host,
+        "127.0.0.1" | "localhost" | "[::1]" | "tauri.localhost"
+    )
 }
 
 /* -------------------------------- routes ------------------------------------ */
@@ -238,7 +259,9 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
             let summaries: Vec<crate::capture::FlowSummary> = match ids {
                 Some(ids) => {
                     let all = state.journal.summaries();
-                    ids.iter().filter_map(|id| all.iter().find(|flow| flow.id == *id).cloned()).collect()
+                    ids.iter()
+                        .filter_map(|id| all.iter().find(|flow| flow.id == *id).cloned())
+                        .collect()
                 }
                 None => state.journal.summaries(),
             };
@@ -250,7 +273,11 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
         }
         ("GET", "/api/events") if state.relay.is_some() => {
             match read_from(state.relay.unwrap(), &request.path).await {
-                Some(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+                Some(bytes) => (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    bytes,
+                )
+                    .into_response(),
                 None => (StatusCode::BAD_GATEWAY, "instance vivante injoignable").into_response(),
             }
         }
@@ -261,7 +288,14 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
                 .and_then(|(_, rest)| rest.split('&').next())
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0);
-            poll_events(State(state), Query(PollQuery { after, wait: Some(5.0) })).await
+            poll_events(
+                State(state),
+                Query(PollQuery {
+                    after,
+                    wait: Some(5.0),
+                }),
+            )
+            .await
         }
         (_, other) if other.starts_with("/api/flows/") => {
             let id: u64 = other.trim_start_matches("/api/flows/").parse().unwrap_or(0);
@@ -275,7 +309,10 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
             }
         }
         ("GET", other) if other.starts_with("/api/replay/from/") => {
-            let id: u64 = other.trim_start_matches("/api/replay/from/").parse().unwrap_or(0);
+            let id: u64 = other
+                .trim_start_matches("/api/replay/from/")
+                .parse()
+                .unwrap_or(0);
             match state.journal.get(id) {
                 Some(record) => Json(replay_from_record(&record)).into_response(),
                 None => (StatusCode::NOT_FOUND, "flux inconnu").into_response(),
@@ -290,7 +327,9 @@ async fn api_lan(State(state): State<AppState>, Json(request): Json<LanRequest>)
                 replay_request.body = crate::model::base64_encode(replay_request.body.as_bytes());
             }
             match crate::replay::send(replay_request).await {
-                Ok(response) => Json(serde_json::to_value(response).unwrap_or(Value::Null)).into_response(),
+                Ok(response) => {
+                    Json(serde_json::to_value(response).unwrap_or(Value::Null)).into_response()
+                }
                 Err(err) => (StatusCode::BAD_GATEWAY, err.to_string()).into_response(),
             }
         }
@@ -322,7 +361,8 @@ struct PollQuery {
 /// Renvoie les événements postérieurs à `after`. Attend jusqu'à `wait` secondes (défaut 15)
 /// pour en voir arriver un nouveau, afin d'éviter le polling actif.
 async fn poll_events(State(state): State<AppState>, Query(query): Query<PollQuery>) -> Response {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs_f64(query.wait.unwrap_or(15.0).clamp(1.0, 30.0));
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs_f64(query.wait.unwrap_or(15.0).clamp(1.0, 30.0));
     loop {
         let events = state.journal.history_since(query.after);
         if !events.is_empty() {
@@ -392,7 +432,9 @@ where
 {
     use futures_util::SinkExt;
     let payload = serde_json::to_string(event).map_err(|_| ())?;
-    sink.send(Message::Text(payload.into())).await.map_err(|_| ())
+    sink.send(Message::Text(payload.into()))
+        .await
+        .map_err(|_| ())
 }
 
 /* -------------------------------- interface --------------------------------- */
@@ -414,7 +456,9 @@ async fn static_asset(
     // Pas de cache : une nouvelle version doit être servie dès le démarrage.
     let cache = (axum::http::header::CACHE_CONTROL, "no-store");
     match source(path).or_else(|| source("index.html")) {
-        Some((bytes, mime)) => ([(axum::http::header::CONTENT_TYPE, mime), cache], bytes).into_response(),
+        Some((bytes, mime)) => {
+            ([(axum::http::header::CONTENT_TYPE, mime), cache], bytes).into_response()
+        }
         None => (StatusCode::NOT_FOUND, "introuvable").into_response(),
     }
 }

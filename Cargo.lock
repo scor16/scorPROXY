@@ -2012,6 +2012,17 @@ name = "scorproxy-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "scorproxy-control",
+ "scorproxy-core",
+ "scorproxy-engine",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "scorproxy-control"
+version = "0.1.0"
+dependencies = [
  "scorproxy-core",
  "scorproxy-engine",
  "serde_json",

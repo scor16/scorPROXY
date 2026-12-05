@@ -19,6 +19,7 @@ des principes de travail de [Wordcraft](https://github.com/storytold/wordcraft) 
 ```
 crates/proxy     couche réseau : proxy MITM, capture, replay, codec, certificats, écho
 crates/engine    état de l'application et registre de commandes
+crates/control   canal de contrôle JSON (boucle locale, jeton) pour piloter une instance
 crates/cli       les mêmes commandes sans interface
 xtask            format, clippy, tests, règle des couches
 ```
@@ -30,6 +31,10 @@ cargo xtask ci                                   # vérification complète
 cargo run -p scorproxy-cli -- commands           # catalogue des commandes
 cargo run -p scorproxy-cli -- run proxy.start --wait   # proxy sur 127.0.0.1:8080
 cargo run -p scorproxy-cli -- run flows.list     # journal en JSON
+
+cargo run -p scorproxy-cli -- serve              # canal de contrôle sur 127.0.0.1:7981
+cargo run -p scorproxy-cli -- ctl app.state      # état de l'instance qui sert le canal
+cargo run -p scorproxy-cli -- ctl proxy.start    # commande sur l'instance en cours
 ```
 
 Variables d'environnement : `SCORPROXY_LISTEN` (défaut `127.0.0.1:8080`),

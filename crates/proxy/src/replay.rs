@@ -18,7 +18,9 @@ use rustls::crypto::CryptoProvider;
 
 use crate::capture::now_millis;
 use crate::error::{Error, Result};
-use crate::model::{HeaderList, ReplayRequest, ReplayResponse, base64_decode, base64_encode, header, kind_of};
+use crate::model::{
+    base64_decode, base64_encode, header, kind_of, HeaderList, ReplayRequest, ReplayResponse,
+};
 
 const USER_AGENT: &str = "scorPROXY/0.1";
 const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -83,7 +85,9 @@ struct AcceptAnyCertificate {
 
 impl AcceptAnyCertificate {
     fn new() -> Self {
-        Self { provider: Arc::new(provider()) }
+        Self {
+            provider: Arc::new(provider()),
+        }
     }
 }
 
@@ -105,7 +109,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCertificate {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
 
     fn verify_tls13_signature(
@@ -114,11 +123,18 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCertificate {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -159,7 +175,9 @@ pub fn prepare(request: &ReplayRequest) -> Result<Prepared> {
         .parse()
         .map_err(|e| Error::HttpClient(format!("URL invalide `{url}` : {e}")))?;
     if uri.scheme().is_none() || uri.authority().is_none() {
-        return Err(Error::HttpClient(format!("URL absolue attendue (http:// ou https://) : `{url}`")));
+        return Err(Error::HttpClient(format!(
+            "URL absolue attendue (http:// ou https://) : `{url}`"
+        )));
     }
     let method = Method::from_bytes(request.method.trim().to_ascii_uppercase().as_bytes())
         .map_err(|e| Error::HttpClient(format!("méthode invalide `{}` : {e}", request.method)))?;
@@ -177,7 +195,10 @@ pub fn prepare(request: &ReplayRequest) -> Result<Prepared> {
             )
         })
         .map(|(name, value)| {
-            let clean: String = value.chars().filter(|c| *c == '\t' || !c.is_control()).collect();
+            let clean: String = value
+                .chars()
+                .filter(|c| *c == '\t' || !c.is_control())
+                .collect();
             (name.trim().to_string(), clean)
         })
         .collect();
@@ -190,12 +211,22 @@ pub fn prepare(request: &ReplayRequest) -> Result<Prepared> {
         headers.push(("User-Agent".into(), USER_AGENT.into()));
     }
     if !body.is_empty() && header(&headers, "content-type").is_none() {
-        headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
+        headers.push((
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded".into(),
+        ));
     }
 
     // L'URL annoncée est celle réellement visée (schéma complété, espaces retirés).
     let url = uri.to_string();
-    Ok(Prepared { method, uri, headers, body, insecure_tls: request.insecure_tls, url })
+    Ok(Prepared {
+        method,
+        uri,
+        headers,
+        body,
+        insecure_tls: request.insecure_tls,
+        url,
+    })
 }
 
 async fn send_prepared(client: &ReplayClient, prepared: Prepared) -> Outcome {
@@ -240,7 +271,12 @@ async fn send_prepared(client: &ReplayClient, prepared: Prepared) -> Outcome {
             let headers: HeaderList = response
                 .headers()
                 .iter()
-                .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+                .map(|(k, v)| {
+                    (
+                        k.as_str().to_string(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
                 .collect();
             let body = response
                 .into_body()
@@ -298,8 +334,15 @@ pub async fn send(request: ReplayRequest) -> Result<ReplayResponse> {
     if let Some(error) = outcome.error {
         return Err(Error::HttpClient(error));
     }
-    let content_type = header(&outcome.headers, "content-type").unwrap_or_default().to_string();
-    let status_line = format!("{} {} {}", outcome.version, outcome.status.unwrap_or(0), outcome.reason);
+    let content_type = header(&outcome.headers, "content-type")
+        .unwrap_or_default()
+        .to_string();
+    let status_line = format!(
+        "{} {} {}",
+        outcome.version,
+        outcome.status.unwrap_or(0),
+        outcome.reason
+    );
     Ok(ReplayResponse {
         status: outcome.status.unwrap_or(0),
         reason: outcome.reason,
@@ -317,13 +360,21 @@ pub async fn send(request: ReplayRequest) -> Result<ReplayResponse> {
 
 async fn send_one(prepared: Prepared) -> Outcome {
     let insecure = prepared.insecure_tls;
-    let client = if insecure { insecure_client() } else { system_client() };
+    let client = if insecure {
+        insecure_client()
+    } else {
+        system_client()
+    };
     send_prepared(client, prepared).await
 }
 
 /// Rejoue une requête capturée ; renvoie aussi le résultat au journal (comme Burp : le
 /// replay apparaît dans le trafic avec la mention « rejeu »).
-pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture::Journal, client: &str) -> Result<ReplayResponse> {
+pub async fn replay_and_record(
+    request: ReplayRequest,
+    journal: &crate::capture::Journal,
+    client: &str,
+) -> Result<ReplayResponse> {
     let prepared = prepare(&request)?;
     let url = prepared.url.clone();
     let id = journal.next_id();
@@ -337,7 +388,11 @@ pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture:
         port: prepared
             .uri
             .port_u16()
-            .unwrap_or(if prepared.uri.scheme_str() == Some("https") { 443 } else { 80 }),
+            .unwrap_or(if prepared.uri.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            }),
         target: prepared
             .uri
             .path_and_query()
@@ -347,7 +402,11 @@ pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture:
         request_start: format!(
             "{} {} HTTP/1.1",
             prepared.method,
-            prepared.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/")
+            prepared
+                .uri
+                .path_and_query()
+                .map(|p| p.as_str())
+                .unwrap_or("/")
         ),
         request: crate::capture::StoredMessage::new(prepared.headers.clone(), &prepared.body),
         response_start: String::new(),
@@ -364,8 +423,15 @@ pub async fn replay_and_record(request: ReplayRequest, journal: &crate::capture:
     if let Some(error) = outcome.error {
         return Err(Error::HttpClient(error));
     }
-    let content_type = header(&outcome.headers, "content-type").unwrap_or_default().to_string();
-    let status_line = format!("{} {} {}", outcome.version, outcome.status.unwrap_or(0), outcome.reason);
+    let content_type = header(&outcome.headers, "content-type")
+        .unwrap_or_default()
+        .to_string();
+    let status_line = format!(
+        "{} {} {}",
+        outcome.version,
+        outcome.status.unwrap_or(0),
+        outcome.reason
+    );
     Ok(ReplayResponse {
         status: outcome.status.unwrap_or(0),
         reason: outcome.reason,
@@ -395,7 +461,12 @@ fn fill_record(record: &mut crate::capture::FlowRecord, outcome: &Outcome) {
         http_version: outcome.version.clone(),
         message,
     });
-    record.response_start = format!("{} {} {}", outcome.version, outcome.status.unwrap_or(502), outcome.reason);
+    record.response_start = format!(
+        "{} {} {}",
+        outcome.version,
+        outcome.status.unwrap_or(502),
+        outcome.reason
+    );
     let _ = content_type;
     if let Some(error) = &outcome.error {
         record.issues.push(error.clone());
@@ -533,6 +604,9 @@ mod tests {
         let out = substitute(&request, "PAY");
         assert_eq!(out.url, "http://x/PAY?p=PAY");
         assert_eq!(out.headers[0].1, "PAY");
-        assert_eq!(String::from_utf8(base64_decode(&out.body).unwrap()).unwrap(), "id=PAY&n=PAY");
+        assert_eq!(
+            String::from_utf8(base64_decode(&out.body).unwrap()).unwrap(),
+            "id=PAY&n=PAY"
+        );
     }
 }

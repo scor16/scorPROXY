@@ -13,14 +13,14 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hudsucker::{
-    Body, HttpContext, HttpHandler, RequestOrResponse, certificate_authority::RcgenAuthority,
-    hyper, hyper_util,
-};
 use http_body_util::BodyExt;
+use hudsucker::{
+    certificate_authority::RcgenAuthority, hyper, hyper_util, Body, HttpContext, HttpHandler,
+    RequestOrResponse,
+};
 use rustls::crypto::CryptoProvider;
 
-use crate::capture::{FlowRecord, Journal, StoredMessage, StoredResponse, now_millis, status_text};
+use crate::capture::{now_millis, status_text, FlowRecord, Journal, StoredMessage, StoredResponse};
 use crate::codec::Encoding;
 use crate::error::{Error, Result};
 use crate::model::HeaderList;
@@ -54,15 +54,24 @@ impl RunningProxy {
     }
 }
 
+/// Provider `ring`, seul compatible avec hudsucker dans cette version.
+#[allow(deprecated)]
 pub fn ring_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
 /// Démarre le proxy ; le handle renvoyé permet l'arrêt propre.
-pub async fn run(listen: SocketAddr, ca: RcgenAuthority, journal: Journal, config: ProxyConfig) -> Result<RunningProxy> {
+pub async fn run(
+    listen: SocketAddr,
+    ca: RcgenAuthority,
+    journal: Journal,
+    config: ProxyConfig,
+) -> Result<RunningProxy> {
     // Le socket est ouvert *ici* : `bind` réussit dès cet appel et l'erreur de port occupé
     // est immédiatement visible par l'appelant (hudsucker ne lie, sinon, que dans `start`).
-    let listener = tokio::net::TcpListener::bind(listen).await.map_err(Error::Io)?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(Error::Io)?;
     run_with_listener(listener, ca, journal, config).await
 }
 
@@ -76,7 +85,8 @@ pub async fn run_with_listener(
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     // Origine amont : racines publiques (webpki), plus les certificats supplémentaires
     // éventuels (cible interceptée présentant une feuille de la CA scorPROXY, par exemple).
-    let mut upstream_roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut upstream_roots =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(extra) = &config.extra_trust_pem {
         if let Ok(file) = std::fs::File::open(extra) {
             for cert in rustls_pemfile::certs(&mut std::io::BufReader::new(file)).flatten() {
@@ -85,7 +95,9 @@ pub async fn run_with_listener(
         }
     }
     let upstream_tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        CryptoProvider::get_default().map(|p| (**p).clone()).unwrap_or_else(ring_provider),
+        CryptoProvider::get_default()
+            .map(|p| (**p).clone())
+            .unwrap_or_else(ring_provider),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|err| Error::Tls(err.to_string()))?
@@ -121,7 +133,10 @@ pub async fn run_with_listener(
             tracing::error!(%err, "le proxy s'est arrêté sur erreur");
         }
     });
-    Ok(RunningProxy { shutdown: Some(shutdown_tx), task })
+    Ok(RunningProxy {
+        shutdown: Some(shutdown_tx),
+        task,
+    })
 }
 
 /// Injecte le libellé du client (adresse source) avant de déléguer au handler.
@@ -164,14 +179,28 @@ impl HttpHandler for LabeledHandler {
         !is_bypassed(host, &self.bypass)
     }
 
-    async fn handle_request(&mut self, ctx: &HttpContext, req: hyper::Request<Body>) -> RequestOrResponse {
+    async fn handle_request(
+        &mut self,
+        ctx: &HttpContext,
+        req: hyper::Request<Body>,
+    ) -> RequestOrResponse {
         let client = (self.label)(ctx.client_addr);
-        let mut handler = CaptureHandler { journal: self.journal.clone(), state: self.state.clone() };
+        let mut handler = CaptureHandler {
+            journal: self.journal.clone(),
+            state: self.state.clone(),
+        };
         handler.handle_request(req, &client).await
     }
 
-    async fn handle_response(&mut self, _ctx: &HttpContext, res: hyper::Response<Body>) -> hyper::Response<Body> {
-        let mut handler = CaptureHandler { journal: self.journal.clone(), state: self.state.clone() };
+    async fn handle_response(
+        &mut self,
+        _ctx: &HttpContext,
+        res: hyper::Response<Body>,
+    ) -> hyper::Response<Body> {
+        let mut handler = CaptureHandler {
+            journal: self.journal.clone(),
+            state: self.state.clone(),
+        };
         handler.handle_response(res).await
     }
 
@@ -180,7 +209,10 @@ impl HttpHandler for LabeledHandler {
         _ctx: &HttpContext,
         err: hyper_util::client::legacy::Error,
     ) -> hyper::Response<Body> {
-        let mut handler = CaptureHandler { journal: self.journal.clone(), state: self.state.clone() };
+        let mut handler = CaptureHandler {
+            journal: self.journal.clone(),
+            state: self.state.clone(),
+        };
         handler.handle_error(err).await
     }
 }
@@ -194,16 +226,22 @@ struct CaptureHandler {
 
 fn header_list(map: &http::HeaderMap) -> HeaderList {
     map.iter()
-        .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
         .collect()
 }
 
 fn header_map(list: &HeaderList) -> http::HeaderMap {
     let mut map = http::HeaderMap::new();
     for (name, value) in list {
-        if let (Ok(name), Ok(value)) =
-            (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(value))
-        {
+        if let (Ok(name), Ok(value)) = (
+            http::HeaderName::from_bytes(name.as_bytes()),
+            http::HeaderValue::from_str(value),
+        ) {
             map.append(name, value);
         }
     }
@@ -235,14 +273,22 @@ fn encoding_token(encoding: Encoding) -> &'static str {
 }
 
 impl CaptureHandler {
-    async fn handle_request(&mut self, req: hyper::Request<Body>, client: &str) -> RequestOrResponse {
+    async fn handle_request(
+        &mut self,
+        req: hyper::Request<Body>,
+        client: &str,
+    ) -> RequestOrResponse {
         // Une requête CONNECT ouvre le tunnel TLS : elle n'est pas un échange HTTP à
         // journaliser (le journal suit les messages décodés dans le tunnel).
         if req.method() == http::Method::CONNECT {
             return RequestOrResponse::Request(req);
         }
         let (parts, body) = req.into_parts();
-        let mut bytes = body.collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
+        let mut bytes = body
+            .collect()
+            .await
+            .map(|b| b.to_bytes().to_vec())
+            .unwrap_or_default();
         let mut issues = Vec::new();
         if bytes.len() > MAX_BODY {
             issues.push(format!("corps tronqué à {MAX_BODY} octets"));
@@ -255,7 +301,10 @@ impl CaptureHandler {
             Some(scheme) => (
                 scheme.to_string(),
                 parts.uri.host().unwrap_or_default().to_string(),
-                parts.uri.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 }),
+                parts
+                    .uri
+                    .port_u16()
+                    .unwrap_or(if scheme == "https" { 443 } else { 80 }),
             ),
             // Après CONNECT, l'URI est relative : l'hôte vient de `Host` et le tunnel est
             // toujours chiffré côté client (hudsucker n'appelle ce chemin qu'après MITM).
@@ -287,7 +336,12 @@ impl CaptureHandler {
             port,
             target: target.clone(),
             client: client.to_string(),
-            request_start: format!("{} {} {}", parts.method, target, format_version(parts.version)),
+            request_start: format!(
+                "{} {} {}",
+                parts.method,
+                target,
+                format_version(parts.version)
+            ),
             request: StoredMessage::new(headers, &bytes),
             response_start: String::new(),
             response: None,
@@ -307,7 +361,11 @@ impl CaptureHandler {
 
     async fn handle_response(&mut self, res: hyper::Response<Body>) -> hyper::Response<Body> {
         let (parts, body) = res.into_parts();
-        let raw = body.collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
+        let raw = body
+            .collect()
+            .await
+            .map(|b| b.to_bytes().to_vec())
+            .unwrap_or_default();
         let mut headers = header_list(&parts.headers);
         let (accept, mut record) = self
             .state
@@ -342,12 +400,18 @@ impl CaptureHandler {
         }
 
         let status = parts.status;
-        let reason = parts.status.canonical_reason().unwrap_or_default().to_string();
+        let reason = parts
+            .status
+            .canonical_reason()
+            .unwrap_or_default()
+            .to_string();
         let version = parts.version;
         let failed = status.as_u16() >= 500;
 
         if let Some(mut record) = record.take() {
-            let elapsed = record.started_at.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+            let elapsed = record
+                .started_at
+                .map(|t| t.elapsed().as_secs_f64() * 1000.0);
             let mut message = StoredMessage::new(visible.clone(), &payload);
             message.duration_ms = elapsed.map(round_ms);
             record.response = Some(StoredResponse {
@@ -356,7 +420,8 @@ impl CaptureHandler {
                 http_version: format_version(version),
                 message,
             });
-            record.response_start = format!("{} {} {}", format_version(version), status.as_u16(), reason);
+            record.response_start =
+                format!("{} {} {}", format_version(version), status.as_u16(), reason);
             record.issues.extend(issues);
             self.journal.completed(record, failed);
         }
@@ -368,9 +433,16 @@ impl CaptureHandler {
         builder.body(Body::from(wire)).expect("réponse valide")
     }
 
-    async fn handle_error(&mut self, err: hyper_util::client::legacy::Error) -> hyper::Response<Body> {
+    async fn handle_error(
+        &mut self,
+        err: hyper_util::client::legacy::Error,
+    ) -> hyper::Response<Body> {
         let message = format!("échec de connexion à l'origine : {err}");
-        let record = self.state.lock().ok().and_then(|mut state| state.current.take());
+        let record = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut state| state.current.take());
         if let Some(mut record) = record {
             record.response = Some(synthetic_response(502, &message));
             record.issues.push(message.clone());
@@ -390,7 +462,9 @@ fn split_authority(authority: &str) -> (String, u16) {
         Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) && !host.contains(']') => {
             (host.to_string(), port.parse().unwrap_or(80))
         }
-        Some((host, port)) if host.starts_with('[') => (host.to_string(), port.parse().unwrap_or(80)),
+        Some((host, port)) if host.starts_with('[') => {
+            (host.to_string(), port.parse().unwrap_or(80))
+        }
         _ => (authority.to_string(), 80),
     }
 }
@@ -413,9 +487,19 @@ fn inspect(headers: &HeaderList, raw: Vec<u8>) -> (Option<Encoding>, Vec<u8>, Ve
         Some(Encoding::Identity) => (None, raw, Vec::new()),
         Some(encoding) => match crate::codec::decode(encoding, raw.clone()) {
             Ok(decoded) => (Some(encoding), decoded, Vec::new()),
-            Err(err) => (None, raw, vec![format!("décompression impossible ({err}) : corps relayé brut")]),
+            Err(err) => (
+                None,
+                raw,
+                vec![format!(
+                    "décompression impossible ({err}) : corps relayé brut"
+                )],
+            ),
         },
-        None => (None, raw, vec!["Content-Encoding non supporté : corps relayé brut".into()]),
+        None => (
+            None,
+            raw,
+            vec!["Content-Encoding non supporté : corps relayé brut".into()],
+        ),
     }
 }
 
@@ -435,7 +519,10 @@ fn error_response(code: u16, message: String, version: http::Version) -> hyper::
     let status = http::StatusCode::from_u16(code).unwrap_or(http::StatusCode::BAD_GATEWAY);
     let mut builder = http::Response::builder().status(status).version(version);
     if let Some(map) = builder.headers_mut() {
-        map.insert("content-type", http::HeaderValue::from_static("text/plain; charset=utf-8"));
+        map.insert(
+            "content-type",
+            http::HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
         if let Ok(length) = http::HeaderValue::from_str(&message.len().to_string()) {
             map.insert("content-length", length);
         }
@@ -449,13 +536,25 @@ mod tests {
 
     #[test]
     fn bypass_matches_exact_and_subdomains() {
-        let rules = vec!["mozgcp.net".to_string(), "Merino.services.mozilla.com".to_string()];
+        let rules = vec![
+            "mozgcp.net".to_string(),
+            "Merino.services.mozilla.com".to_string(),
+        ];
         assert!(is_bypassed("mozgcp.net", &rules));
-        assert!(is_bypassed("prod-images.merino.prod.webservices.mozgcp.net", &rules));
+        assert!(is_bypassed(
+            "prod-images.merino.prod.webservices.mozgcp.net",
+            &rules
+        ));
         assert!(is_bypassed("merino.services.mozilla.com", &rules));
-        assert!(!is_bypassed("mozilla.org", &rules), "un parent plus large n'est pas contourné");
+        assert!(
+            !is_bypassed("mozilla.org", &rules),
+            "un parent plus large n'est pas contourné"
+        );
         assert!(!is_bypassed("google.com", &rules));
         assert!(is_bypassed("mozgcp.net.", &rules), "point final ignoré");
-        assert!(!is_bypassed("mozgcp.net", &[]), "liste vide : tout est intercepté");
+        assert!(
+            !is_bypassed("mozgcp.net", &[]),
+            "liste vide : tout est intercepté"
+        );
     }
 }

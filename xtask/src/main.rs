@@ -48,7 +48,14 @@ fn run(args: &[&str]) -> Result<(), String> {
 fn ci() -> ExitCode {
     let steps: [&[&str]; 4] = [
         &["fmt", "--all", "--check"],
-        &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
         &["test", "--workspace"],
         &["xtask", "layers"],
     ];
@@ -78,19 +85,25 @@ fn layers() -> ExitCode {
 }
 
 fn check_layers() -> Result<(), String> {
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("chemin du workspace")?;
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("chemin du workspace")?;
     let rules: &[(&str, &[&str])] = &[
         ("crates/proxy", &[]),
         ("crates/engine", &["scorproxy-core"]),
+        ("crates/control", &["scorproxy-core", "scorproxy-engine"]),
     ];
     for (dir, allowed) in rules {
         let manifest = workspace.join(dir).join("Cargo.toml");
-        let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{} : {e}", manifest.display()))?;
+        let text = std::fs::read_to_string(&manifest)
+            .map_err(|e| format!("{} : {e}", manifest.display()))?;
         let deps = dependency_names(&text);
         for dep in deps {
             let ours = dep.starts_with("scorproxy-");
             if ours && !allowed.contains(&dep.as_str()) {
-                return Err(format!("{dir} ne peut pas dépendre de {dep} (couche supérieure)"));
+                return Err(format!(
+                    "{dir} ne peut pas dépendre de {dep} (couche supérieure)"
+                ));
             }
         }
     }

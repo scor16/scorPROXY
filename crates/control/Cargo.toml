@@ -1,0 +1,13 @@
+[package]
+name = "scorproxy-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Canal de contrôle local : commandes du moteur sur la boucle locale"
+
+[dependencies]
+scorproxy-core = { workspace = true }
+scorproxy-engine = { path = "../engine" }
+serde_json.workspace = true
+tokio.workspace = true

@@ -13,14 +13,11 @@ use std::sync::Arc;
 use axum::Router;
 use http::Request;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use scorproxy_core::{
     capture::Journal,
     certs::{self, CaConfig},
-    model::{
-        ReplayRequest, base64_decode, base64_encode,
-    },
+    model::{base64_decode, ReplayRequest},
     proxy, replay,
 };
 
@@ -34,15 +31,23 @@ fn origin_router() -> Router {
             "/api/echo",
             axum::routing::any(|req: Request<axum::body::Body>| async move {
                 let (parts, body) = req.into_parts();
-                let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+                let bytes = body
+                    .collect()
+                    .await
+                    .map(|b| b.to_bytes())
+                    .unwrap_or_default();
                 let mut response = axum::response::Response::new(axum::body::Body::from(bytes));
                 *response.status_mut() = if parts.method == http::Method::GET {
                     http::StatusCode::OK
                 } else {
                     http::StatusCode::CREATED
                 };
-                response.headers_mut().insert("content-type", "application/json".parse().unwrap());
-                response.headers_mut().insert("x-method", parts.method.as_str().parse().unwrap());
+                response
+                    .headers_mut()
+                    .insert("content-type", "application/json".parse().unwrap());
+                response
+                    .headers_mut()
+                    .insert("x-method", parts.method.as_str().parse().unwrap());
                 response
             }),
         )
@@ -70,9 +75,14 @@ async fn https_origin(pki: &PathBuf) -> SocketAddr {
         .unwrap();
     let pem_text = std::fs::read_to_string(key_path.with_extension("pem")).unwrap();
     let key_pem = std::fs::read_to_string(&key_path).unwrap();
-    let issuer = rcgen::Issuer::from_ca_cert_pem(&pem_text, rcgen::KeyPair::from_pem(&key_pem).unwrap()).unwrap();
+    let issuer =
+        rcgen::Issuer::from_ca_cert_pem(&pem_text, rcgen::KeyPair::from_pem(&key_pem).unwrap())
+            .unwrap();
     let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let leaf = certs::leaf_params("localhost").unwrap().signed_by(&leaf_key, &issuer).unwrap();
+    let leaf = certs::leaf_params("localhost")
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
 
     let mut tls = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -88,24 +98,37 @@ async fn https_origin(pki: &PathBuf) -> SocketAddr {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
-                let Ok(tls) = acceptor.accept(stream).await else { return };
+                let Ok(tls) = acceptor.accept(stream).await else {
+                    return;
+                };
                 let io = hyper_util::rt::TokioIo::new(tls);
-                let service = hyper::service::service_fn(|req: Request<hyper::body::Incoming>| async move {
-                    let (parts, body) = req.into_parts();
-                    let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-                    // Écho du corps reçu : prouve que la requête traverse le MITM intact.
-                    let mut response = hyper::Response::new(Full::new(bytes));
-                    *response.status_mut() = hyper::StatusCode::CREATED;
-                    response.headers_mut().insert("content-type", "application/json".parse().unwrap());
-                    response
-                        .headers_mut()
-                        .insert("x-method", parts.method.as_str().parse().unwrap());
-                    Ok::<_, std::convert::Infallible>(response)
-                });
-                let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, service).await;
+                let service =
+                    hyper::service::service_fn(|req: Request<hyper::body::Incoming>| async move {
+                        let (parts, body) = req.into_parts();
+                        let bytes = body
+                            .collect()
+                            .await
+                            .map(|b| b.to_bytes())
+                            .unwrap_or_default();
+                        // Écho du corps reçu : prouve que la requête traverse le MITM intact.
+                        let mut response = hyper::Response::new(Full::new(bytes));
+                        *response.status_mut() = hyper::StatusCode::CREATED;
+                        response
+                            .headers_mut()
+                            .insert("content-type", "application/json".parse().unwrap());
+                        response
+                            .headers_mut()
+                            .insert("x-method", parts.method.as_str().parse().unwrap());
+                        Ok::<_, std::convert::Infallible>(response)
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, service)
+                    .await;
             });
         }
     });
@@ -113,10 +136,19 @@ async fn https_origin(pki: &PathBuf) -> SocketAddr {
 }
 
 /// Client « navigateur » : CONNECT au proxy puis TLS vérifiant `issuer_der`.
-async fn browser_exchange(proxy: SocketAddr, origin: SocketAddr, request_text: &str, issuer_der: &[u8]) -> String {
+async fn browser_exchange(
+    proxy: SocketAddr,
+    origin: SocketAddr,
+    request_text: &str,
+    issuer_der: &[u8],
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut socket = tokio::net::TcpStream::connect(proxy).await.unwrap();
-    let connect = format!("CONNECT localhost:{} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n", origin.port(), origin.port());
+    let connect = format!(
+        "CONNECT localhost:{} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+        origin.port(),
+        origin.port()
+    );
     socket.write_all(connect.as_bytes()).await.unwrap();
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -131,10 +163,17 @@ async fn browser_exchange(proxy: SocketAddr, origin: SocketAddr, request_text: &
     );
 
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from(issuer_der.to_vec())).unwrap();
-    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    roots
+        .add(CertificateDer::from(issuer_der.to_vec()))
+        .unwrap();
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
-        .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), socket)
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            socket,
+        )
         .await
         .expect("handshake TLS à travers le MITM");
 
@@ -196,7 +235,10 @@ async fn captures_http_and_https_and_replays() {
     .unwrap();
     let issuer_der = std::fs::read(&files.issuer_pem).unwrap();
     let issuer_der = pem_der(&issuer_der);
-    assert_eq!(files.root_pem, files.issuer_pem, "la CA qui signe est celle à installer");
+    assert_eq!(
+        files.root_pem, files.issuer_pem,
+        "la CA qui signe est celle à installer"
+    );
 
     let journal = Journal::new(1_000, 1_000);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -227,9 +269,16 @@ async fn captures_http_and_https_and_replays() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         plain_socket.write_all(plain.as_bytes()).await.unwrap();
         let mut buffer = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), plain_socket.read_to_end(&mut buffer)).await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            plain_socket.read_to_end(&mut buffer),
+        )
+        .await;
         let text = String::from_utf8_lossy(&buffer);
-        assert!(text.starts_with("HTTP/1.1 200"), "réponse HTTP inattendue : {text}");
+        assert!(
+            text.starts_with("HTTP/1.1 200"),
+            "réponse HTTP inattendue : {text}"
+        );
         assert!(text.ends_with("body-ok"), "corps HTTP inattendu : {text}");
     }
 
@@ -244,9 +293,18 @@ async fn captures_http_and_https_and_replays() {
         &issuer_der,
     )
     .await;
-    assert!(https_text.starts_with("HTTP/1.1 201"), "réponse HTTPS inattendue : {https_text}");
-    assert!(https_text.ends_with("payload-123"), "corps HTTPS non traversé : {https_text}");
-    assert!(https_text.contains("X-Method: POST"), "méthode non traversée : {https_text}");
+    assert!(
+        https_text.starts_with("HTTP/1.1 201"),
+        "réponse HTTPS inattendue : {https_text}"
+    );
+    assert!(
+        https_text.ends_with("payload-123"),
+        "corps HTTPS non traversé : {https_text}"
+    );
+    assert!(
+        https_text.contains("X-Method: POST"),
+        "méthode non traversée : {https_text}"
+    );
 
     // 3) Journal : deux flux, statuts et corps conformes.
     for _ in 0..100 {
@@ -267,22 +325,44 @@ async fn captures_http_and_https_and_replays() {
     assert_eq!(https_flow.target, "/api/echo");
 
     let record = journal.get(https_flow.id).unwrap();
-    assert_eq!(String::from_utf8(record.request.raw()).unwrap(), "payload-123");
+    assert_eq!(
+        String::from_utf8(record.request.raw()).unwrap(),
+        "payload-123"
+    );
     let response = record.response.clone().expect("réponse journalisée");
-    assert_eq!(String::from_utf8(response.message.raw()).unwrap(), "payload-123");
-    let http_flow = flows.iter().find(|flow| flow.scheme == "http").expect("flux HTTP");
+    assert_eq!(
+        String::from_utf8(response.message.raw()).unwrap(),
+        "payload-123"
+    );
+    let http_flow = flows
+        .iter()
+        .find(|flow| flow.scheme == "http")
+        .expect("flux HTTP");
     assert_eq!(http_flow.status, Some(200));
 
     // 4) Replay : même requête rejouée directement vers l'origine (TLS libre : certificat local).
     let draft = scorproxy_core::model::replay_from_record(&record);
     assert_eq!(draft.method, "POST");
     assert!(draft.url.ends_with("/api/echo"));
-    let replayed = replay::send(ReplayRequest { insecure_tls: true, ..draft.clone() }).await.unwrap();
+    let replayed = replay::send(ReplayRequest {
+        insecure_tls: true,
+        ..draft.clone()
+    })
+    .await
+    .unwrap();
     assert_eq!(replayed.status, 201);
-    assert_eq!(String::from_utf8(base64_decode(&replayed.body).unwrap()).unwrap(), "payload-123");
+    assert_eq!(
+        String::from_utf8(base64_decode(&replayed.body).unwrap()).unwrap(),
+        "payload-123"
+    );
 
     // 5) Sans TLS libre, le certificat local est refusé (preuve que la validation est active).
-    assert!(replay::send(ReplayRequest { insecure_tls: false, ..draft }).await.is_err());
+    assert!(replay::send(ReplayRequest {
+        insecure_tls: false,
+        ..draft
+    })
+    .await
+    .is_err());
 
     running.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -297,7 +377,8 @@ async fn captures_gzip_origin_bodies_decoded() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let body = std::sync::Arc::new({
-            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             use std::io::Write;
             encoder.write_all(b"contenu decompresse").unwrap();
             encoder.finish().unwrap()
@@ -305,9 +386,14 @@ async fn captures_gzip_origin_bodies_decoded() {
         let router = Router::new().fallback(move || {
             let body = body.clone();
             async move {
-                let mut response = axum::response::Response::new(axum::body::Body::from((*body).clone()));
-                response.headers_mut().insert("content-encoding", "gzip".parse().unwrap());
-                response.headers_mut().insert("content-type", "text/plain".parse().unwrap());
+                let mut response =
+                    axum::response::Response::new(axum::body::Body::from((*body).clone()));
+                response
+                    .headers_mut()
+                    .insert("content-encoding", "gzip".parse().unwrap());
+                response
+                    .headers_mut()
+                    .insert("content-type", "text/plain".parse().unwrap());
                 response
             }
         });
@@ -346,10 +432,17 @@ async fn captures_gzip_origin_bodies_decoded() {
     );
     socket.write_all(request.as_bytes()).await.unwrap();
     let mut buffer = Vec::new();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read_to_end(&mut buffer)).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        socket.read_to_end(&mut buffer),
+    )
+    .await;
     let text = String::from_utf8_lossy(&buffer);
     assert!(text.starts_with("HTTP/1.1 200"), "{text}");
-    assert!(text.contains("contenu decompresse"), "corps décodé attendu côté client : {text}");
+    assert!(
+        text.contains("contenu decompresse"),
+        "corps décodé attendu côté client : {text}"
+    );
 
     for _ in 0..100 {
         if journal.summaries().len() == 1 {
@@ -357,9 +450,16 @@ async fn captures_gzip_origin_bodies_decoded() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let flow = journal.summaries().into_iter().next().expect("flux journalisé");
+    let flow = journal
+        .summaries()
+        .into_iter()
+        .next()
+        .expect("flux journalisé");
     let record = journal.get(flow.id).unwrap();
-    assert_eq!(String::from_utf8(record.response.clone().unwrap().message.raw()).unwrap(), "contenu decompresse");
+    assert_eq!(
+        String::from_utf8(record.response.clone().unwrap().message.raw()).unwrap(),
+        "contenu decompresse"
+    );
 
     running.stop().await;
     let _ = std::fs::remove_dir_all(&dir);

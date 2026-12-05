@@ -40,7 +40,10 @@ impl AppState {
 
     /// Proxy à l'écoute ou non, avec l'adresse configurée.
     pub fn proxy_running(&self) -> bool {
-        self.proxy.lock().map(|slot| slot.is_some()).unwrap_or(false)
+        self.proxy
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
     }
 }
 
@@ -70,17 +73,24 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
         }
         "replay.send" => {
             let request: scorproxy_core::model::ReplayRequest = serde_json::from_value(
-                params.get("request").cloned().ok_or("paramètre `request` attendu")?,
+                params
+                    .get("request")
+                    .cloned()
+                    .ok_or("paramètre `request` attendu")?,
             )
             .map_err(|e| format!("requête de replay invalide : {e}"))?;
-            let response = scorproxy_core::replay::send(request).await.map_err(|e| e.to_string())?;
+            let response = scorproxy_core::replay::send(request)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(response).unwrap_or(Value::Null))
         }
         "replay.draft" => {
             let flow = param_id(params)?;
             match state.journal.get(flow) {
-                Some(record) => Ok(serde_json::to_value(scorproxy_core::model::replay_from_record(&record))
-                    .unwrap_or(Value::Null)),
+                Some(record) => Ok(serde_json::to_value(
+                    scorproxy_core::model::replay_from_record(&record),
+                )
+                .unwrap_or(Value::Null)),
                 None => Err(format!("flux {flow} inconnu")),
             }
         }
@@ -127,11 +137,9 @@ async fn start_proxy(state: &Arc<AppState>) -> CommandResult {
     if state.proxy_running() {
         return Ok(json!({ "running": true, "listen": state.settings.listen }));
     }
-    let listen: SocketAddr = state
-        .settings
-        .listen_addr()
-        .map_err(|e| e.to_string())?;
-    let (authority, files) = scorproxy_core::certs::load(&state.settings.ca_config()).map_err(|e| e.to_string())?;
+    let listen: SocketAddr = state.settings.listen_addr().map_err(|e| e.to_string())?;
+    let (authority, files) =
+        scorproxy_core::certs::load(&state.settings.ca_config()).map_err(|e| e.to_string())?;
     let running = proxy::run(
         listen,
         authority,
@@ -152,7 +160,11 @@ async fn start_proxy(state: &Arc<AppState>) -> CommandResult {
 }
 
 fn stop_proxy(state: &Arc<AppState>) -> CommandResult {
-    let running = state.proxy.lock().map_err(|_| "état verrouillé".to_string())?.take();
+    let running = state
+        .proxy
+        .lock()
+        .map_err(|_| "état verrouillé".to_string())?
+        .take();
     if let Some(running) = running {
         // Arrêt asynchrone confié au runtime appelant ; la place est déjà libérée.
         tokio::spawn(async move { running.stop().await });

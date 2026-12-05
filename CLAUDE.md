@@ -27,6 +27,21 @@ cargo run -p scorproxy-cli -- run app.state     # état
 
 Serveur d'écho pour les tests : `cargo run -p scorproxy-core --bin echo -- 127.0.0.1:8888`.
 
+## Pilotage d'une instance
+
+`scorproxy-cli serve` ouvre le canal de contrôle sur `127.0.0.1:7981`. Le jeton est écrit dans
+`~/Library/Application Support/scorPROXY/control-key` (droits 600) et réutilisé.
+
+```sh
+./target/debug/scorproxy-cli ctl app.state
+./target/debug/scorproxy-cli ctl proxy.start
+./target/debug/scorproxy-cli ctl flows.list
+```
+
+Une ligne JSON par requête : `{"id":1,"method":"execute","params":{"command":"flows.list","params":null}}`.
+Méthodes : `auth`, `commands`, `state`, `execute`. Le canal refuse un pair hors boucle locale
+et toute commande avant authentification.
+
 ## Historique
 
 La branche `v0` garde l'application Tauri précédente (interface TypeScript), conservée comme

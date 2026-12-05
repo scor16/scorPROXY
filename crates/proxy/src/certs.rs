@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 pub use hudsucker::certificate_authority::RcgenAuthority;
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType, string::Ia5String,
+    string::Ia5String, BasicConstraints, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::crypto::CryptoProvider;
 use time::{Duration, OffsetDateTime};
@@ -51,10 +51,11 @@ pub fn load(config: &CaConfig) -> Result<(RcgenAuthority, CaFiles)> {
     let key_pair = KeyPair::from_pem(&key_pem)
         .map_err(|e| Error::Tls(format!("clé de CA illisible ({:?}) : {e}", files.key_path)))?;
 
-    let issuer_pem = std::fs::read_to_string(&files.issuer_pem).map_err(|source| Error::PkiRead {
-        path: files.issuer_pem.display().to_string(),
-        source,
-    })?;
+    let issuer_pem =
+        std::fs::read_to_string(&files.issuer_pem).map_err(|source| Error::PkiRead {
+            path: files.issuer_pem.display().to_string(),
+            source,
+        })?;
     let issuer = Issuer::from_ca_cert_pem(&issuer_pem, key_pair)
         .map_err(|e| Error::Tls(format!("certificat de CA illisible : {e}")))?;
 
@@ -261,10 +262,20 @@ fn stem_contains(path: &Path, needle: &str) -> bool {
 fn slugify(input: &str) -> String {
     let slug: String = input
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     let slug = slug.trim_matches('-').to_string();
-    if slug.is_empty() { "scorproxy".into() } else { slug }
+    if slug.is_empty() {
+        "scorproxy".into()
+    } else {
+        slug
+    }
 }
 
 /// Paramètres d'un certificat feuille pour `host` (DnsName, ou IpAddress si c'est une IP).

@@ -40,10 +40,7 @@ impl Default for Settings {
             ca_organization: None,
             install_root_only: false,
             max_flows: 10_000,
-            bypass: DEFAULT_BYPASS
-                .iter()
-                .map(|host| host.to_string())
-                .collect(),
+            bypass: DEFAULT_BYPASS.iter().map(|host| host.to_string()).collect(),
         }
     }
 }
@@ -94,7 +91,9 @@ impl Settings {
 }
 
 pub fn default_ca_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     #[cfg(target_os = "macos")]
     {
         home.join("Library/Application Support/scorPROXY/ca")

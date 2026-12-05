@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Port par défaut du serveur d'écho.
 pub const DEFAULT_ECHO: &str = "127.0.0.1:8888";
@@ -35,7 +35,9 @@ impl RunningEcho {
 }
 
 pub fn router() -> Router {
-    Router::new().fallback(any(reflect)).with_state(EchoState { started: std::time::Instant::now() })
+    Router::new().fallback(any(reflect)).with_state(EchoState {
+        started: std::time::Instant::now(),
+    })
 }
 
 /// Écoute sur `listen` (port 0 : le système en choisit un libre) et renvoie l'adresse réelle.

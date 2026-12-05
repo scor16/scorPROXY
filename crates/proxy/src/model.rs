@@ -58,21 +58,35 @@ impl MeasureFormatter {
 pub fn prettify_json(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     // Formateur partagé : la mesure est relevée à la fin de l'écriture.
-    let measure = std::rc::Rc::new(std::cell::RefCell::new(MeasureFormatter(Measure::default())));
+    let measure = std::rc::Rc::new(std::cell::RefCell::new(
+        MeasureFormatter(Measure::default()),
+    ));
     let mut sink = Vec::new();
-    let shared = Shared { measure: measure.clone(), inner: serde_json::ser::PrettyFormatter::default() };
+    let shared = Shared {
+        measure: measure.clone(),
+        inner: serde_json::ser::PrettyFormatter::default(),
+    };
     value
-        .serialize(&mut serde_json::Serializer::with_formatter(&mut sink, shared))
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut sink, shared,
+        ))
         .ok()?;
     if !measure.borrow().0.overflow {
         return serde_json::to_string(&value).ok();
     }
     // Conteneur trop large : deuxième écriture, indentée de deux espaces.
-    let measure = std::rc::Rc::new(std::cell::RefCell::new(MeasureFormatter(Measure::default())));
+    let measure = std::rc::Rc::new(std::cell::RefCell::new(
+        MeasureFormatter(Measure::default()),
+    ));
     let mut sink = Vec::new();
-    let shared = Shared { measure, inner: serde_json::ser::PrettyFormatter::with_indent(b"  ") };
+    let shared = Shared {
+        measure,
+        inner: serde_json::ser::PrettyFormatter::with_indent(b"  "),
+    };
     value
-        .serialize(&mut serde_json::Serializer::with_formatter(&mut sink, shared))
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut sink, shared,
+        ))
         .ok()?;
     String::from_utf8(sink).ok()
 }
@@ -102,35 +116,62 @@ impl serde_json::ser::Formatter for Shared {
         self.measure.borrow_mut().close();
         self.inner.end_object(writer)
     }
-    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, first: bool) -> std::io::Result<()> {
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
         if !first {
             self.measure.borrow_mut().add(1); // virgule
         }
         self.inner.begin_array_value(writer, first)
     }
-    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, first: bool) -> std::io::Result<()> {
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
         if !first {
             self.measure.borrow_mut().add(1);
         }
         self.inner.begin_object_key(writer, first)
     }
-    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+    fn begin_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> std::io::Result<()> {
         self.measure.borrow_mut().add(2); // « : »
         self.inner.begin_object_value(writer)
     }
-    fn write_string_fragment<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, fragment: &str) -> std::io::Result<()> {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
         self.measure.borrow_mut().add(fragment.chars().count());
         self.inner.write_string_fragment(writer, fragment)
     }
-    fn write_char_escape<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, c: serde_json::ser::CharEscape) -> std::io::Result<()> {
+    fn write_char_escape<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        c: serde_json::ser::CharEscape,
+    ) -> std::io::Result<()> {
         self.measure.borrow_mut().add(2);
         self.inner.write_char_escape(writer, c)
     }
-    fn write_number_str<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: &str) -> std::io::Result<()> {
+    fn write_number_str<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: &str,
+    ) -> std::io::Result<()> {
         self.measure.borrow_mut().add(value.len());
         self.inner.write_number_str(writer, value)
     }
-    fn write_raw_fragment<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, fragment: &str) -> std::io::Result<()> {
+    fn write_raw_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
         self.measure.borrow_mut().add(fragment.len());
         self.inner.write_raw_fragment(writer, fragment)
     }
@@ -157,7 +198,11 @@ pub fn kind_of(content_type: &str, body: &[u8]) -> BodyKind {
     if ct.contains("javascript") || ct.contains("ecmascript") {
         return BodyKind::Javascript;
     }
-    if ct.starts_with("image/") || ct.starts_with("audio/") || ct.starts_with("video/") || ct.contains("font") {
+    if ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct.contains("font")
+    {
         return BodyKind::Image;
     }
     match std::str::from_utf8(body) {
@@ -165,7 +210,10 @@ pub fn kind_of(content_type: &str, body: &[u8]) -> BodyKind {
             let head = text.trim_start().as_bytes().first().copied();
             match head {
                 Some(b'{') | Some(b'[') => BodyKind::Json,
-                Some(b'<') if text.trim_start().starts_with("<!") || text.to_ascii_lowercase().contains("<html") => {
+                Some(b'<')
+                    if text.trim_start().starts_with("<!")
+                        || text.to_ascii_lowercase().contains("<html") =>
+                {
                     BodyKind::Html
                 }
                 Some(b'<') => BodyKind::Xml,
@@ -177,7 +225,9 @@ pub fn kind_of(content_type: &str, body: &[u8]) -> BodyKind {
 }
 
 fn is_binaryish(body: &[u8]) -> bool {
-    body.iter().take(4096).any(|&b| b < 0x09 || (b > 0x0d && b < 0x20 && b != 0x1b))
+    body.iter()
+        .take(4096)
+        .any(|&b| b < 0x09 || (b > 0x0d && b < 0x20 && b != 0x1b))
 }
 
 pub fn header<'a>(headers: &'a HeaderList, name: &str) -> Option<&'a str> {
@@ -241,7 +291,9 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.decode(text.trim()).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(text.trim())
+        .ok()
 }
 
 /// Construit la requête d'un replay depuis un flux capturé (obs-fold replié, conformes RFC).
@@ -253,12 +305,20 @@ pub fn replay_from_record(record: &crate::capture::FlowRecord) -> ReplayRequest 
         .filter(|(name, _)| {
             !matches!(
                 name.to_ascii_lowercase().as_str(),
-                "host" | "content-length" | "connection" | "transfer-encoding" | "proxy-connection" | "proxy-authorization"
+                "host"
+                    | "content-length"
+                    | "connection"
+                    | "transfer-encoding"
+                    | "proxy-connection"
+                    | "proxy-authorization"
             )
         })
         .cloned()
         .collect();
-    headers.push(("Host".into(), host_header(&record.host, record.port, &record.scheme)));
+    headers.push((
+        "Host".into(),
+        host_header(&record.host, record.port, &record.scheme),
+    ));
     ReplayRequest {
         method: record.method.clone(),
         url: record.absolute_url(),
@@ -284,7 +344,10 @@ mod tests {
 
     #[test]
     fn json_court_reste_sur_une_ligne() {
-        assert_eq!(prettify_json(r#"{"a":1,"b":[true,null]}"#).as_deref(), Some(r#"{"a":1,"b":[true,null]}"#));
+        assert_eq!(
+            prettify_json(r#"{"a":1,"b":[true,null]}"#).as_deref(),
+            Some(r#"{"a":1,"b":[true,null]}"#)
+        );
     }
 
     #[test]

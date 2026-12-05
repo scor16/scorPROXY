@@ -22,6 +22,10 @@ pub use hudsucker;
 /// Installe le provider cryptographique par défaut (une seule fois par process).
 ///
 /// hudsucker, rustls et hyper-rustls doivent partager le même provider : on force `ring`.
+/// `ring::default_provider` est déprécié en faveur d'un provider post-quantique, mais les
+/// dépendances du proxy sont encore configurées pour `ring` : on garde l'implémentation
+/// explicite plutôt qu'un provider différent de celui qu'attend hudsucker.
 pub fn init_crypto() {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
