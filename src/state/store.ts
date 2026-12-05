@@ -12,6 +12,8 @@ export type Connection = 'connecting' | 'connected' | 'offline'
 export interface Toast {
   text: string
   tone: 'info' | 'error'
+  /** Détail technique (statut HTTP, cause) affiché sous le message principal. */
+  detail?: string
 }
 
 export interface AppState {
@@ -54,10 +56,16 @@ export function setState<Key extends keyof AppState>(key: Key, value: AppState[K
 
 let toastTimer: number | undefined
 
-export function toast(text: string, tone: 'info' | 'error' = 'info') {
+export function toast(text: string, tone: 'info' | 'error' = 'info', detail?: string) {
   window.clearTimeout(toastTimer)
-  setState('toast', { text, tone })
-  toastTimer = window.setTimeout(() => setState('toast', null), tone === 'error' ? 7000 : 3500)
+  setState('toast', { text, tone, detail })
+  toastTimer = window.setTimeout(() => setState('toast', null), tone === 'error' ? 9000 : 3500)
+}
+
+/** Ferme la notification en cours (bouton de l'alerte). */
+export function dismissToast() {
+  window.clearTimeout(toastTimer)
+  setState('toast', null)
 }
 
 function insertionPoint(flows: FlowSummary[], seq: number): number {

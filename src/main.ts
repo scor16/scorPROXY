@@ -13,7 +13,7 @@ try {
 }
 import { api, connectEvents } from './lib/api'
 import { getProxyState, startDrag, startProxy, stopProxy } from './lib/desktop'
-import { applyEvent, replaceFlows, subscribe, state } from './state/store'
+import { applyEvent, dismissToast, replaceFlows, subscribe, state, toast } from './state/store'
 import type { ServerEvent } from './types'
 import { renderDetail } from './ui/detail'
 import { h, icon, icons, mount, type IconNode } from './ui/dom'
@@ -40,7 +40,11 @@ if (app) {
   })
   const rail = h('nav', { class: 'rail', attrs: { 'aria-label': 'Navigation' } })
   const content = h('main', { class: 'content' })
-  const toastBox = h('div', { class: 'toast', attrs: { role: 'status' } })
+  // Alerte en bas à droite : message clair, détail technique, bouton de fermeture.
+  const toastTitle = h('div', { class: 'toast-title' })
+  const toastDetail = h('div', { class: 'toast-detail' })
+  const toastClose = h('button', { class: 'toast-close', attrs: { 'aria-label': 'Fermer', title: 'Fermer' }, on: { click: () => dismissToast() } }, '×')
+  const toastBox = h('div', { class: 'toast', attrs: { role: 'alert', 'aria-live': 'assertive' } }, toastClose, toastTitle, toastDetail)
   mount(app, rail, h('div', { class: 'workspace' }, topbar, content), toastBox)
 
   const connectionLed = h('span', { class: 'led' })
@@ -102,8 +106,11 @@ if (app) {
   const trafficBody = h('main', { class: 'content traffic' })
   mount(trafficBody, trafficStack)
   renderTraffic(trafficLog)
+  // Un rejeu ouvre l'onglet puis bascule sur la vue Replay : le changement de vue ne doit
+  // pas dépendre du chargement, sinon une erreur laisse l'utilisateur sur Trafic, sans rien.
   renderDetail(trafficInspect, (flow) => {
-    void openInRepeater(flow).then(() => switchView('repeater'))
+    switchView('repeater')
+    openInRepeater(flow).catch((e) => toast(`Replay indisponible : ${String(e)}`, 'error'))
   })
 
   const repeaterBody = h('main', { class: 'content repeater' })
@@ -134,7 +141,9 @@ if (app) {
     totalLabel.textContent = `${s.flows.length} flux`
     // Le journal est monté une fois : les mises à jour d'état doivent le redessiner.
     content.querySelector<HTMLElement>('.traffic-pane')?.dispatchEvent(new CustomEvent('scorproxy:refresh'))
-    toastBox.textContent = s.toast?.text ?? ''
+    toastTitle.textContent = s.toast?.text ?? ''
+    toastDetail.textContent = s.toast?.detail ?? ''
+    toastDetail.hidden = !s.toast?.detail
     toastBox.className = s.toast ? `toast visible ${s.toast.tone}` : 'toast'
   })
 
@@ -160,15 +169,17 @@ if (app) {
     try {
       const proxy = await getProxyState()
       if (!proxy) {
-        toastBox.textContent = 'Pilotage du proxy indisponible (mode navigateur)'
+        toastTitle.textContent = 'Pilotage du proxy indisponible (mode navigateur)'
         toastBox.className = 'toast visible error'
         return
       }
       const next = proxy.running ? await stopProxy() : await startProxy()
-      toastBox.textContent = next.running ? `Proxy à l’écoute sur ${next.listen}` : 'Proxy arrêté'
+      toastTitle.textContent = next.running ? `Proxy à l’écoute sur ${next.listen}` : 'Proxy arrêté'
       toastBox.className = 'toast visible'
     } catch (error) {
-      toastBox.textContent = String(error)
+      toastTitle.textContent = 'Changement d’état du proxy impossible'
+      toastDetail.textContent = String(error)
+      toastDetail.hidden = false
       toastBox.className = 'toast visible error'
     } finally {
       proxyToggle.disabled = false
@@ -201,7 +212,11 @@ if (app) {
       event.preventDefault()
       const id = state.selected
       if (id == null) return
-      void api.flow(id).then(openInRepeater).then(() => switchView('repeater'))
+      switchView('repeater')
+      void api
+        .flow(id)
+        .then((flow) => openInRepeater(flow))
+        .catch((e) => toast(`Replay indisponible : ${String(e)}`, 'error'))
     } else if (event.key === 'Enter' && view === 'repeater') {
       event.preventDefault()
       void sendDraft()

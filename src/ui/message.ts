@@ -7,6 +7,7 @@
  * départ (1), entêtes (2…), ligne vide puis corps. Aucune ligne ne reste vide en tête.
  */
 
+import { headerCase } from '../lib/case'
 import type { BodyKind } from '../types'
 import { h } from './dom'
 
@@ -93,11 +94,39 @@ export function messageText(parts: MessageParts): string {
 
 /* ------------------------------- coloration -------------------------------- */
 
-/** Ligne de départ : la méthode (ou le statut) en bleu, la cible et la version en blanc. */
+/**
+ * Ligne de départ colorée comme les outils de référence : la méthode (ou le statut) en bleu
+ * clair, la cible et la raison en blanc, la version HTTP en bleu foncé.
+ */
 function paintStartLine(line: string): Node {
-  const at = line.indexOf(' ')
-  if (at <= 0) return document.createTextNode(line)
-  return h('span', {}, h('span', { class: 'tok-key' }, line.slice(0, at)), line.slice(at))
+  // Requête : « GET /chemin HTTP/1.1 ». Réponse : « HTTP/1.1 200 OK ».
+  const request = /^(\S+)(\s+)(.*?)(\s+)(HTTP\/[\d.]+)$/.exec(line)
+  if (request) {
+    const [, method, gap, target, gap2, version] = request
+    return h(
+      'span',
+      {},
+      h('span', { class: 'tok-method' }, method),
+      gap,
+      target,
+      gap2,
+      h('span', { class: 'tok-version' }, version),
+    )
+  }
+  const response = /^(HTTP\/[\d.]+)(\s+)(\d{3})(\s*)(.*)$/.exec(line)
+  if (response) {
+    const [, version, gap, code, gap2, reason] = response
+    return h(
+      'span',
+      {},
+      h('span', { class: 'tok-version' }, version),
+      gap,
+      h('span', { class: 'tok-method' }, code),
+      gap2,
+      reason,
+    )
+  }
+  return document.createTextNode(line)
 }
 
 /** Un fragment d'une ligne JSON, coloré par type (clé, chaîne, nombre, littéral). */
@@ -123,11 +152,30 @@ function paintJson(text: string): Node {
   return fragment
 }
 
-/** Entête : le nom en bleu, la valeur en blanc, sans autre couleur. */
+/**
+ * Corps clé=valeur (`id=1&page=2`, aussi un champ unique tapé à la main `id=1`) : la clé en
+ * bleu clair, la valeur en orange, les séparateurs neutres. Le texte simple reste blanc.
+ */
+function paintForm(line: string): Node {
+  if (!/^\s*[\w.\[\]-]+\s*=/.test(line)) return document.createTextNode(line)
+  const fragment = document.createDocumentFragment()
+  line.split(/([&=])/).forEach((piece, index) => {
+    if (index % 2 === 1) fragment.append(piece)
+    else if (piece === '') return
+    else {
+      const at = piece.indexOf('=')
+      fragment.append(h('span', { class: 'tok-key' }, at >= 0 ? piece.slice(0, at) : piece))
+      if (at >= 0) fragment.append(h('span', { class: 'tok-string' }, piece.slice(at + 1)))
+    }
+  })
+  return fragment
+}
+
+/** Entête : nom en forme canonique et bleu clair, valeur en blanc, sans autre couleur. */
 function paintHeader(line: string): Node {
   const at = line.indexOf(':')
   if (at <= 0) return document.createTextNode(line)
-  return h('span', {}, h('span', { class: 'tok-key' }, line.slice(0, at)), line.slice(at))
+  return h('span', {}, h('span', { class: 'tok-key' }, headerCase(line.slice(0, at))), line.slice(at))
 }
 
 /* --------------------------------- lecture --------------------------------- */
@@ -139,7 +187,8 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
   const aligned = mode === 'fancy'
   const rows: Array<[string, Node]> = []
   rows.push([parts.start, paintStartLine(parts.start)])
-  for (const [name, value] of parts.headers) {
+  for (const [rawName, value] of parts.headers) {
+    const name = headerCase(rawName)
     const text = aligned ? `${name.padEnd(26, ' ')}${value}` : `${name}: ${value}`
     rows.push([text, plain ? document.createTextNode(text) : paintHeader(text)])
   }
@@ -149,7 +198,7 @@ export function MessageView(parts: MessageParts, mode: Mode = 'pretty'): HTMLEle
   const body = plain ? parts.body : prettyBody(parts)
   if (body.length) {
     const json = !plain && parts.kind === 'json'
-    for (const text of body.split('\n')) rows.push([text, json ? paintJson(text) : document.createTextNode(text)])
+    for (const text of body.split('\n')) rows.push([text, json ? paintJson(text) : plain ? document.createTextNode(text) : paintForm(text)])
   }
   rows.forEach(([text, node], index) => root.append(line(index + 1, text, node)))
   return root
@@ -203,6 +252,11 @@ function line(no: number, copyText: string, content: Node): HTMLElement {
 
 /* --------------------------------- édition --------------------------------- */
 
+export interface EditorHandle {
+  /** Remplace le texte affiché (nouveau flux rejoué) et le repeint. */
+  setValue(text: string): void
+}
+
 export interface EditorOptions {
   label: string
   value: string
@@ -214,7 +268,7 @@ export interface EditorOptions {
 }
 
 /** Éditeur de texte coloré : `<textarea>` transparent sur un calque surligné. */
-export function MessageEditor(options: EditorOptions): HTMLElement {
+export function MessageEditor(options: EditorOptions): HTMLElement & EditorHandle {
   const head = h(
     'div',
     { class: 'msg-head' },
@@ -227,13 +281,19 @@ export function MessageEditor(options: EditorOptions): HTMLElement {
     const area = h('textarea', { class: 'input editor mono', attrs: { spellcheck: 'false' } })
     area.value = options.value
     area.addEventListener('input', () => options.onInput(area.value))
-    return h('section', { class: 'msg-editor plain' }, head, area)
+    const section = h('section', { class: 'msg-editor plain' }, head, area) as HTMLElement & EditorHandle
+    section.setValue = (text) => {
+      area.value = text
+    }
+    return section
   }
+  // Le champ est visible et coloré comme du texte (plus de superposition transparente).
   const area = h('textarea', {
     class: 'msg-input mono',
     attrs: { spellcheck: 'false', wrap: 'off', title: 'Ligne de départ, entêtes, ligne vide, corps' },
   })
-  // Une entête tapée en premier (avant la ligne de départ) se perdrait à l'envoi : on la garde.
+  area.value = options.value
+  // Entête tapée en premier (avant la ligne de départ) : la perdre viderait l'URL.
   area.addEventListener('paste', (event) => {
     const text = event.clipboardData?.getData('text/plain') ?? ''
     if (!text.includes('\n') || area.selectionStart > 0) return
@@ -241,47 +301,67 @@ export function MessageEditor(options: EditorOptions): HTMLElement {
     area.setRangeText(text.trimEnd(), 0, 0, 'end')
     area.dispatchEvent(new Event('input'))
   })
+  // Coloration permanente : un calque coloré sous un champ transparent, tenu aligné au
+  // caractère près. Le calque est repensé à chaque frappe, et leur défilement est lié.
   const paintLayer = h('pre', { class: 'msg-paint mono', attrs: { 'aria-hidden': 'true' } })
-  area.value = options.value
-  const repaint = () => paintLayer.replaceChildren(colored(options))
-  const sync = () => {
+  const paint = () => {
+    paintLayer.replaceChildren(colored(area.value))
     paintLayer.scrollTop = area.scrollTop
     paintLayer.scrollLeft = area.scrollLeft
   }
   area.addEventListener('input', () => {
     options.onInput(area.value)
-    repaint()
+    paint()
   })
-  area.addEventListener('scroll', sync)
-  repaint()
-  return h('section', { class: 'msg-editor' }, head, h('div', { class: 'msg-editbox' }, paintLayer, area))
+
+  area.addEventListener('scroll', () => {
+    paintLayer.scrollTop = area.scrollTop
+    paintLayer.scrollLeft = area.scrollLeft
+  })
+  paint()
+  const editor = h('section', { class: 'msg-editor' }, head, h('div', { class: 'msg-editbox' }, paintLayer, area)) as HTMLElement & EditorHandle
+  // Saisie : texte plein visible au-dessus du calque ; lecture : calque coloré.
+  area.addEventListener('focus', () => editor.classList.add('editing'))
+  area.addEventListener('blur', () => editor.classList.remove('editing'))
+  editor.setValue = (text) => {
+    if (area.value === text) {
+      // Même texte : le calque est repeint quand même (brouillon rechargé à l'identique).
+      paint()
+      return
+    }
+    area.value = text
+    area.scrollTop = 0
+    paint()
+  }
+  return editor
 }
 
 /**
- * Calque coloré de l'éditeur. Il suit le texte caractère pour caractère (retours à la ligne
- * compris) pour que le curseur du champ transparent tombe sur le bon caractère.
+ * Calque coloré de l'éditeur : mêmes règles que la lecture (ligne de départ, entêtes en
+ * forme canonique, corps JSON coloré). Il suit le texte caractère pour caractère, retours à
+ * la ligne compris, pour que le curseur du champ tombe sur le bon caractère.
  */
-function colored(options: EditorOptions): DocumentFragment {
+function colored(text: string): DocumentFragment {
   const fragment = document.createDocumentFragment()
-  const lines = options.value.split('\n')
-  // Même frontière que `splitMessage` : la ligne de départ, puis les entêtes, puis le corps.
-  let inHeaders = true
-  lines.forEach((raw, index) => {
-    if (index === 0) {
-      fragment.append(paintStartLine(raw))
-    } else if (!inHeaders || !raw.trim()) {
-      inHeaders = false
-      fragment.append(document.createTextNode(raw))
-    } else {
-      const at = raw.indexOf(':')
-      if (at <= 0) {
-        inHeaders = false
-        fragment.append(document.createTextNode(raw))
-      } else {
-        fragment.append(paintHeader(raw))
-      }
-    }
+  const parts = splitMessage(text, detectBodyKind(text))
+  const bodyStart = parts.headers.length + 2
+  text.split('\n').forEach((raw, index) => {
+    if (index === 0) fragment.append(paintStartLine(raw))
+    else if (index <= parts.headers.length) {
+      const name = headerCase(raw.slice(0, Math.max(0, raw.indexOf(':'))))
+      const rest = raw.slice(Math.max(0, raw.indexOf(':')))
+      fragment.append(h('span', { class: 'tok-key' }, name), rest)
+    } else if (index === bodyStart - 1) fragment.append(document.createTextNode(raw))
+    else if (parts.kind === 'json') fragment.append(paintJson(raw))
+    else fragment.append(paintForm(raw))
     fragment.append(document.createTextNode('\n'))
   })
   return fragment
 }
+
+/** Type du corps d'un texte éditable : JSON si le corps commence par `{` ou `[`. */
+function detectBodyKind(text: string): BodyKind {
+  const body = splitMessage(text, 'text').body.trimStart()
+  return body.startsWith('{') || body.startsWith('[') ? 'json' : 'text'
+}
+

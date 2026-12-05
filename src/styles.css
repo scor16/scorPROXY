@@ -258,23 +258,33 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .content.repeater { display: block; overflow: auto; }
 .content.settings { display: block; overflow: auto; }
 
+/* Alerte flottante, en bas à droite : message clair, détail technique, fermeture. */
 .toast {
   position: fixed;
-  left: calc(var(--rail) + 16px);
+  right: 16px;
   bottom: 16px;
-  max-width: min(640px, 60vw);
-  padding: 10px 14px;
+  z-index: 20;
+  width: min(460px, calc(100vw - 32px));
+  padding: 12px 38px 12px 14px;
   border: 1px solid var(--stroke-strong);
+  border-left: 2px solid var(--accent);
   background: var(--bg-raised);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   font-family: var(--font-mono);
   font-size: 12px;
+  color: var(--text);
   opacity: 0;
   transform: translateY(6px);
   pointer-events: none;
   transition: opacity 170ms var(--ease), transform 170ms var(--ease);
 }
-.toast.visible { opacity: 1; transform: none; }
-.toast.error { border-color: color-mix(in oklab, var(--danger) 60%, transparent); color: var(--danger); }
+.toast.visible { opacity: 1; transform: none; pointer-events: auto; }
+.toast.error { border-color: color-mix(in oklab, var(--danger) 60%, transparent); border-left-color: var(--danger); }
+.toast-title { font-weight: 600; }
+.toast.error .toast-title { color: var(--danger); }
+.toast-detail { margin-top: 6px; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; }
+.toast-close { position: absolute; top: 6px; right: 8px; width: 22px; height: 22px; color: var(--text-muted); font-size: 16px; line-height: 1; }
+.toast-close:hover { color: var(--text); }
 
 /* ------------------------------- trafic + inspecteur ----------------------- */
 
@@ -359,7 +369,6 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .inspect-head .dim { color: var(--text-faint); white-space: nowrap; }
 .detail-loading { padding: 22px 20px; }
 
-.compare { display: grid; grid-template-columns: 1fr 1fr; min-height: 0; min-width: 0; }
 .compare-pane { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; border-right: 1px solid var(--stroke); }
 .compare-pane:last-child { border-right: 0; }
 .compare-head { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--stroke); background: var(--bg); white-space: nowrap; overflow: hidden; }
@@ -393,6 +402,9 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .code-lines { padding: 8px 14px 24px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-line { display: inline; }
 .tok-key { color: var(--syn-key); }
+/* Ligne de départ : méthode et statut en bleu clair, version HTTP en bleu foncé. */
+.tok-method { color: var(--syn-key); font-weight: 600; }
+.tok-version { color: var(--syn-keyword); }
 .tok-string { color: var(--syn-string); }
 .tok-lit { color: var(--syn-number); }
 
@@ -414,7 +426,21 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 /* --------------------------------- repeater -------------------------------- */
 
 /* Grille en deux colonnes (un seul enfant : la requête se trouve au-dessus de la réponse). */
-.repeater-pane { height: 100%; min-height: 0; }
+.repeater-pane { height: 100%; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+
+/* Onglets de replay : une barre d'onglets au-dessus du panneau actif. */
+.replay-diagnostics { padding: 4px 12px; font: var(--label-sm); letter-spacing: 0.06em; color: var(--text-faint); background: var(--bg-sunken); border-bottom: 1px solid var(--stroke); }
+
+.replay-tabs { display: flex; align-items: stretch; gap: 1px; height: 34px; padding: 0 6px; border-bottom: 1px solid var(--stroke); background: var(--bg-titlebar); overflow-x: auto; overflow-y: hidden; }
+.replay-tab { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 12px; max-width: 240px; color: var(--text-muted); border-right: 1px solid var(--stroke); font: var(--label-sm); letter-spacing: 0.04em; cursor: default; }
+.replay-tab:hover { background: var(--surface-hover); color: var(--text-secondary); }
+.replay-tab.on { background: var(--bg); color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+.replay-tab-label { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0; text-transform: none; }
+.replay-tab-close { width: 18px; height: 18px; color: var(--text-faint); font-size: 14px; line-height: 1; }
+.replay-tab-close:hover { color: var(--text); }
+.replay-tab-clear { align-self: center; margin-left: 8px; }
+.replay-tab-host { min-height: 0; min-width: 0; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr); }
+.replay-tab-pane { min-height: 0; min-width: 0; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
 .content.repeater { display: grid; min-height: 0; overflow: hidden; }
 .repeater-grid { height: 100%; grid-template-rows: minmax(0, 1fr); }
 .pane-section { display: grid; grid-template-rows: auto minmax(0, 1fr); align-content: stretch; min-height: 0; min-width: 0; }
@@ -428,13 +454,30 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .msg-editor { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; height: 100%; }
 .msg-head { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px; border-bottom: 1px solid var(--stroke); background: var(--bg-raised); white-space: nowrap; overflow: hidden; }
 .msg-editbox { position: relative; min-height: 0; overflow: hidden; background: var(--bg-sunken); }
-.msg-paint, .msg-input {
+.msg-input {
   margin: 0; padding: 8px 12px;
+  width: 100%; height: 100%;
   font-family: var(--font-mono); font-size: 12px; line-height: 1.6; tab-size: 2;
   white-space: pre; overflow-wrap: normal; border: 0;
+  resize: none; overflow: auto;
+  /* Champ visible : le texte saisi s'affiche toujours, il n'est plus peint par-dessous. */
+  color: var(--text); caret-color: var(--text); background: transparent;
 }
-.msg-paint { position: absolute; inset: 0; overflow: hidden; color: var(--text); pointer-events: none; }
-.msg-input { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; overflow: auto; color: transparent; caret-color: var(--text); background: transparent; }
+.msg-input:focus { outline: none; }
+/* Au repos, le calque coloré remplace le texte du champ (voir `MessageEditor`). */
+.msg-paint {
+  position: absolute; inset: 0; margin: 0; padding: 8px 12px;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; tab-size: 2;
+  letter-spacing: 0; font-weight: 400;
+  white-space: pre; overflow: hidden; pointer-events: none; color: var(--text);
+}
+.msg-paint[hidden] { display: none; }
+/* Champ transparent en permanence : le texte visible est celui du calque coloré. */
+.msg-input { color: transparent; caret-color: var(--text); }
+/* Édition : le texte tapé est visible au-dessus du calque (aucun décalage possible). */
+.msg-editor.editing .msg-paint { visibility: hidden; }
+.msg-editor.editing .msg-input { color: var(--text); }
+.msg-input::selection { color: var(--text); }
 .msg-input::selection { background: color-mix(in oklab, var(--accent) 45%, transparent); }
 .msg-editor.plain .editor { height: 100%; min-height: 0; }
 .response-view { overflow: auto; }
@@ -458,7 +501,6 @@ textarea.input { height: auto; padding: 10px; line-height: 1.55; resize: none; t
 .settings-footer { display: flex; align-items: center; gap: 12px; padding: 24px var(--gut); color: var(--text-faint); }
 
 @media (max-width: 1080px) {
-  .compare { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
   .compare-pane { border-right: 0; border-bottom: 1px solid var(--stroke); }
   .repeater-split { grid-template-columns: 1fr; }
 }

@@ -526,13 +526,21 @@ async fn api_lan(
         identify: None,
     };
     let response = scorproxy_core::api::call_lan(app, request).await;
+    let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
         .await
         .map_err(|e| e.to_string())?;
     if bytes.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("réponse IPC illisible : {e}"))
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            // Réponse non JSON (erreur de route) : le statut et le texte passent ensemble.
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            Err(format!("HTTP {} : {text}", status.as_u16()))
+        }
+    }
 }
 
 /// Commande de diagnostic : la page l'appelle et envoie le résultat via

@@ -60,7 +60,15 @@ export async function stopProxy(): Promise<ProxyState> {
 export async function lanCall<T>(path: string, method: 'GET' | 'DELETE' | 'POST' = 'GET', body?: unknown): Promise<T> {
   const api = tauri()
   if (!api) throw new Error('API indisponible hors application de bureau')
-  return api.core.invoke<T>('api_lan', { request: { path, method, body: body ?? null } })
+  const result = await api.core.invoke<T | { error: string; status: number }>('api_lan', {
+    request: { path, method, body: body ?? null },
+  })
+  // L'IPC ne transporte pas les codes HTTP : une erreur de la route arrive avec son statut.
+  if (result && typeof result === 'object' && 'error' in (result as Record<string, unknown>)) {
+    const failure = result as { error: string; status: number }
+    throw new Error(`${failure.error} (HTTP ${failure.status})`)
+  }
+  return result as T
 }
 
 /** Glissement de la fenêtre depuis la barre de titre (macOS : la page ne peut pas le faire). */

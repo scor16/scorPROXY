@@ -1,8 +1,10 @@
 /**
- * Repeater : éditer la ligne de départ, les entêtes et le corps, puis renvoyer la requête
- * directement vers l'origine (sans passer par le proxy). Deux volets côte à côte (requête à
- * gauche, réponse à droite) séparés par une poignée. Le rendu et l'édition passent par le
- * composant partagé `message.ts`, comme l'inspecteur du trafic.
+ * Repeater à onglets, à la manière de Caido : chaque flux rejoué ouvre son propre onglet
+ * (requête à gauche, réponse à droite, poignée réglable), et l'onglet existant est réactivé
+ * s'il a déjà été ouvert. Chaque onglet garde son brouillon, sa réponse et ses modifications,
+ * indépendamment des autres et des changements de vue.
+ *
+ * Le rendu et l'édition passent par le composant partagé `message.ts`, comme l'inspecteur.
  */
 
 import { api } from '../lib/api'
@@ -10,7 +12,7 @@ import { b64decode, b64encode, fromText, isTextual, toText } from '../lib/bytes'
 import { formatBytes, formatMs, statusFamily } from '../lib/format'
 import { toast } from '../state/store'
 import type { Flow, HeaderEntry, ReplayRequest, ReplayResponse } from '../types'
-import { h, icon, icons, mount } from './dom'
+import { h, icon, icons } from './dom'
 import { MessageEditor, MessageView, modeFor, parseMessage, type MessageParts } from './message'
 import { splitter } from './split'
 
@@ -23,12 +25,51 @@ interface Draft {
   insecureTls: boolean
 }
 
+/** Un onglet : un flux, son brouillon éditable et sa dernière réponse. */
+interface ReplayTab {
+  /** Identifiant du flux d'origine (clé d'unicité). */
+  flowId: number
+  /** Étiquette de l'onglet (`GET /chemin`). */
+  title: string
+  draft: Draft
+  result: ReplayResponse | null
+  error: string | null
+  busy: boolean
+}
+
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'CONNECT']
 
-let draft: Draft | null = null
-let result: ReplayResponse | null = null
-let error: string | null = null
-let busy = false
+/**
+ * Onglets conservés en local (`localStorage`), comme le « projet » de Caido : ils survivent
+ * au rechargement de l'interface et au redémarrage de l'application.
+ */
+const STORAGE = 'scorproxy.replay.tabs'
+
+function loadTabs(): { tabs: ReplayTab[]; active: number | null } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE) ?? '{}') as { tabs?: ReplayTab[]; active?: number | null }
+    const saved = Array.isArray(raw.tabs) ? raw.tabs : []
+    // Les onglets repartent sans état d'envoi : une requête interrompue n'est pas rejouée.
+    const tabs = saved
+      .filter((tab) => tab && typeof tab.flowId === 'number' && tab.draft)
+      .map((tab) => ({ ...tab, busy: false, error: null }))
+    return { tabs, active: tabs.some((tab) => tab.flowId === raw.active) ? (raw.active ?? null) : (tabs[0]?.flowId ?? null) }
+  } catch {
+    return { tabs: [], active: null }
+  }
+}
+
+function saveTabs() {
+  try {
+    localStorage.setItem(STORAGE, JSON.stringify({ tabs, active }))
+  } catch {
+    // Stockage plein ou absent : les onglets restent valables pour la session.
+  }
+}
+
+const restored = loadTabs()
+let tabs: ReplayTab[] = restored.tabs
+let active: number | null = restored.active
 let root: HTMLElement | null = null
 /** Vue montée par l'application : demander un nouveau rendu passe par elle. */
 let redraw: (() => void) | null = null
@@ -38,100 +79,136 @@ export function bindRepeater(draw: () => void) {
   redraw = draw
 }
 
-function paint() {
+function repaint() {
+  saveTabs()
   if (redraw) redraw()
   else if (root) render()
 }
 
-/** Charge un flux capturé dans l'éditeur. */
-let loadedFlow: number | null = null
+function currentTab(): ReplayTab | null {
+  return tabs.find((tab) => tab.flowId === active) ?? null
+}
 
-export async function openInRepeater(flow: Flow) {
-  // Même flux déjà chargé : le brouillon édité reste tel quel (retour dans la vue inclus).
-  if (loadedFlow === flow.id && draft) return
+/**
+ * Ouvre (ou réactive) l'onglet d'un flux capturé. Le brouillon est lu depuis le journal à
+ * chaque ouverture : le contenu affiché est toujours celui du flux demandé.
+ */
+export async function openInRepeater(flow: Flow): Promise<void> {
+  const existing = tabs.find((tab) => tab.flowId === flow.id)
+  if (existing) {
+    // Onglet déjà ouvert : réactivé, avec son brouillon conservé.
+    active = existing.flowId
+    repaint()
+    window.setTimeout(focusUrl, 30)
+    return
+  }
+  console.info(`[replay] nouvel onglet ${flow.id} ${flow.method} ${flow.target}`)
   try {
-    acceptDraft(await api.replayDraft(flow.id))
-    loadedFlow = flow.id
+    const request = await api.replayDraft(flow.id)
+    const bytes = b64decode(request.body)
+    const tab: ReplayTab = {
+      flowId: flow.id,
+      title: `${flow.method} ${flow.target || '/'}`,
+      draft: {
+        method: request.method,
+        url: request.url,
+        headers: request.headers.map(([name, value]) => `${name}: ${value}`).join('\n'),
+        body: request.body,
+        // Corps binaire : l'éditeur passe en base64 pour ne pas perdre d'octets.
+        bodyIsBase64: bytes.length > 0 && !isTextual(bytes),
+        insecureTls: request.insecureTls,
+      },
+      result: null,
+      error: null,
+      busy: false,
+    }
+    tabs.push(tab)
+    active = tab.flowId
+    repaint()
+    window.setTimeout(focusUrl, 30)
   } catch (e) {
-    toast(`Replay indisponible : ${e instanceof Error ? e.message : String(e)}`, 'error')
+    toast('Replay indisponible', 'error', e instanceof Error ? e.message : String(e))
   }
 }
 
-function acceptDraft(request: ReplayRequest) {
-  const bytes = b64decode(request.body)
-  draft = {
-    method: request.method,
-    url: request.url,
-    headers: request.headers.map(([name, value]) => `${name}: ${value}`).join('\n'),
-    body: request.body,
-    // Corps binaire : l'éditeur passe en base64 pour ne pas perdre d'octets.
-    bodyIsBase64: bytes.length > 0 && !isTextual(bytes),
-    insecureTls: request.insecureTls,
-  }
-  requestEditor = null
-  responseView = null
-  result = null
-  error = null
-  busy = false
-  paint()
+/** Ferme un onglet ; l'onglet voisin de droite, sinon de gauche, devient actif. */
+function closeTab(flowId: number) {
+  const at = tabs.findIndex((tab) => tab.flowId === flowId)
+  tabs = tabs.filter((tab) => tab.flowId !== flowId)
+  if (active === flowId) active = tabs.length ? tabs[Math.min(at, tabs.length - 1)].flowId : null
+  repaint()
 }
 
 export function renderRepeater(target: HTMLElement) {
-  // Nouveau montage : un envoi interrompu (vue quittée pendant la requête) ne doit pas
-  // laisser le bouton désactivé pour toujours.
-  busy = false
   root = target
   target.classList.add('repeater-pane')
   render()
 }
 
-export function focusRepeaterUrl() {
-  const input = root?.querySelector<HTMLInputElement>('.repeater-url')
-  input?.focus()
-  input?.select()
+/** Affiche l'état des onglets dans la console de développement (Ctrl+Alt+I). */
+export function debugTabs() {
+  console.info('[replay]', tabs.map((t) => `${t.flowId} ${t.title}`), 'actif', active)
 }
 
+/** Nombre d'onglets ouverts (diagnostic, Réglages). */
+export function openTabCount(): number {
+  return tabs.length
+}
+
+/** Place le curseur dans le champ URL de l'onglet actif. */
+export function focusRepeaterUrl() {
+  focusUrl()
+}
+
+function focusUrl() {
+  root?.querySelector<HTMLInputElement>('.repeater-tab-pane:not([hidden]) .repeater-url')?.focus()
+}
+
+/** Envoie la requête de l'onglet actif (bouton Envoyer, Ctrl + Entrée). */
 export async function sendDraft() {
-  if (!draft || busy) return
-  busy = true
-  error = null
-  paint()
+  const tab = currentTab()
+  if (!tab || tab.busy) return
+  await send(tab)
+  // L'onglet a été remonté : le panneau référencé n'est plus dans le document.
+  repaint()
+}
+
+/** Envoie la requête d'un onglet ; l'affichage suit `busy`, puis la réponse. */
+async function send(tab: ReplayTab) {
+  tab.busy = true
+  tab.error = null
+  repaint()
   try {
-    result = await api.replay(toRequest())
+    tab.result = await api.replay(toRequest(tab.draft))
   } catch (e) {
-    result = null
-    error = e instanceof Error ? e.message : String(e)
+    tab.result = null
+    tab.error = e instanceof Error ? e.message : String(e)
+    toast('Envoi du replay impossible', 'error', tab.error)
   } finally {
-    busy = false
-    // Seul le volet de réponse est remplacé : remonter la requête détruirait l'éditeur et
-    // l'écoute du bouton Envoyer pendant l'envoi.
-    paintResponse()
+    tab.busy = false
+    repaint()
   }
 }
 
-/** Convertit l'éditeur en requête envoyable (corps remis en base64). */
-function toRequest(): ReplayRequest {
-  if (!draft) throw new Error('aucun brouillon')
-  const headers: HeaderEntry[] = draft.headers
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
-    .map((line) => {
-      const at = line.indexOf(':')
-      // Chaque entête doit avoir « nom: valeur » : une ligne libre (corps collé par erreur
-      // dans le champ des entêtes) est écartée, elle n'a pas sa place sur le fil.
-      return at > 0 ? ([line.slice(0, at).trim(), line.slice(at + 1).trim()] as HeaderEntry) : null
-    })
-    .filter((header): header is HeaderEntry => header != null)
-  const body = draft.bodyIsBase64 ? draft.body : b64encode(fromText(draft.body))
-  return { method: draft.method, url: draft.url, headers, body, insecureTls: draft.insecureTls }
+/* -------------------------------- structure -------------------------------- */
+
+/** Regroupe des nœuds en un fragment (remplacement direct du contenu du repeater). */
+function fragmentOf(...nodes: Node[]): DocumentFragment {
+  const fragment = document.createDocumentFragment()
+  for (const node of nodes) fragment.append(node)
+  return fragment
 }
 
 function render() {
   if (!root) return
-  if (!draft) {
-    mount(
-      root,
+  const diagnostic = h(
+    'div',
+    { class: 'replay-diagnostics' },
+    `${tabs.length} onglet${tabs.length > 1 ? 's' : ''} · actif ${active ?? '—'} · racine ${root.isConnected ? 'montée' : 'DÉTACHÉE'} · onglet ${currentTab() ? 'trouvé' : 'introuvable'}`,
+  )
+  if (!tabs.length) {
+    root.replaceChildren(
+      diagnostic,
       h(
         'div',
         { class: 'empty' },
@@ -141,24 +218,94 @@ function render() {
     )
     return
   }
-  responseSlot = h('div', { class: 'response-slot' })
-  responseSlot.append(responsePane())
-  const grid = splitter({ at: 'repeater', axis: 'x', className: 'repeater-grid' })
-  grid.paint(requestPane(draft), responseSlot)
-  mount(root, grid)
+  const bar = h('div', { class: 'replay-tabs', attrs: { role: 'tablist' } })
+  for (const tab of tabs) {
+    bar.append(
+      h(
+        'div',
+        {
+          class: `replay-tab${tab.flowId === active ? ' on' : ''}`,
+          attrs: { role: 'tab', tabindex: '0', 'aria-selected': String(tab.flowId === active), title: tab.title },
+          on: {
+            click: () => {
+              active = tab.flowId
+              repaint()
+            },
+            keydown: (event) => {
+              if ((event as KeyboardEvent).key === 'Enter') {
+                active = tab.flowId
+                repaint()
+              }
+            },
+          },
+        },
+        h('span', { class: 'replay-tab-label truncate' }, tab.title),
+        h(
+          'button',
+          {
+            class: 'replay-tab-close',
+            attrs: { title: 'Fermer l’onglet', 'aria-label': `Fermer ${tab.title}` },
+            on: {
+              click: (event) => {
+                event.stopPropagation()
+                closeTab(tab.flowId)
+              },
+            },
+          },
+          '×',
+        ),
+      ),
+    )
+  }
+  bar.append(
+    h(
+      'button',
+      {
+        class: 'btn ghost sm replay-tab-clear',
+        attrs: { title: 'Fermer tous les onglets' },
+        on: {
+          click: () => {
+            tabs = []
+            active = null
+            repaint()
+          },
+        },
+      },
+      'Fermer tout',
+    ),
+  )
+  const host = h('div', { class: 'replay-tab-host' })
+  const tab = currentTab()
+  if (!tab) {
+    // Aucun onglet actif valide : l'état est incohérent, on le signale plutôt qu'un vide.
+    host.append(h('div', { class: 'empty' }, h('div', { class: 'label' }, 'aucun onglet actif')))
+  } else {
+    host.append(h('div', { class: 'replay-tab-pane' }, tabBody(tab)))
+  }
+  root.replaceChildren(fragmentOf(diagnostic, bar, host))
 }
 
-/** Redessine la réponse seule : la requête et son bouton Envoyer restent en place. */
-export function paintResponse() {
-  if (!responseSlot || !draft) return
-  responseView = null
-  responseSlot.replaceChildren(responsePane())
+/** Contenu d'un onglet : barre de requête, éditeur, volet de réponse, séparateur réglable. */
+function tabBody(tab: ReplayTab): HTMLElement {
+  try {
+    const grid = splitter({ at: 'repeater', axis: 'x', className: 'repeater-grid' })
+    grid.paint(requestPane(tab), responsePane(tab))
+    return grid
+  } catch (e) {
+    // Une erreur de rendu ne doit pas laisser un onglet vide sans explication.
+    return h(
+      'div',
+      { class: 'empty' },
+      h('div', { class: 'big' }, 'Rendu impossible'),
+      h('div', { class: 'label' }, e instanceof Error ? e.message : String(e)),
+    )
+  }
 }
 
 /* ---------------------------------- requête -------------------------------- */
 
-/** Éditeur : l'objet n'est reconstruit qu'au chargement et à l'envoi ; taper ne redessine rien. */
-function requestPane(current: Draft): HTMLElement {
+function requestPane(tab: ReplayTab): HTMLElement {
+  const current = tab.draft
   const select = h('select', { class: 'input method-select mono', attrs: { 'aria-label': 'Méthode' } })
   for (const method of METHODS) {
     select.append(h('option', { attrs: { value: method, selected: method === current.method } }, method))
@@ -181,14 +328,15 @@ function requestPane(current: Draft): HTMLElement {
     h('span', { class: 'track' }),
   )
 
-  requestEditor ??= MessageEditor({
+  // Éditeur propre à l'onglet : son texte ne dépend que de ce brouillon.
+  const editor = MessageEditor({
     label: 'Request',
     value: messageText(current),
     kind: current.bodyIsBase64 ? 'binary' : textKind(current.body),
     binary: current.bodyIsBase64,
-    onInput: (text) => storeDraft(current, text),
+    onInput: (value) => storeDraft(current, value),
   })
-  const editor = requestEditor
+
   return h(
     'section',
     { class: 'pane-section request' },
@@ -202,8 +350,12 @@ function requestPane(current: Draft): HTMLElement {
       h('span', { class: 'label-sm' }, 'Ctrl + Entrée'),
       h(
         'button',
-        { class: 'btn solid', attrs: { disabled: busy, title: 'Envoyer la requête' }, on: { click: () => void sendDraft() } },
-        busy ? 'Envoi…' : 'Envoyer',
+        {
+          class: 'btn solid',
+          attrs: { disabled: tab.busy, title: 'Envoyer la requête' },
+          on: { click: () => void send(tab) },
+        },
+        tab.busy ? 'Envoi…' : 'Envoyer',
         icon(icons.send),
       ),
     ),
@@ -211,10 +363,7 @@ function requestPane(current: Draft): HTMLElement {
   )
 }
 
-/** Dernier éditeur de requête monté : le redessin le replace tel quel (curseur conservé). */
-let requestEditor: HTMLElement | null = null
-
-/** Texte de l'éditeur : ligne de départ, entêtes saisis, corps (texte ou base64). */
+/** Texte de l'éditeur : ligne de départ, entêtes, ligne vide, corps. */
 function messageText(current: Draft): string {
   const headers = current.headers.split('\n').filter((line) => line.trim())
   const body = current.bodyIsBase64 ? current.body : toText(b64decode(current.body))
@@ -229,6 +378,22 @@ function storeDraft(current: Draft, text: string) {
   if (target) current.url = absolute(current.url, target)
   current.headers = parts.headers.map(([name, value]) => `${name}: ${value}`).join('\n')
   current.body = current.bodyIsBase64 ? parts.body : b64encode(fromText(parts.body))
+}
+
+/** Convertit un brouillon en requête envoyable (corps remis en base64). */
+function toRequest(draft: Draft): ReplayRequest {
+  const headers: HeaderEntry[] = draft.headers
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    .map((line) => {
+      const at = line.indexOf(':')
+      // Une ligne libre n'a pas sa place sur le fil.
+      return at > 0 ? ([line.slice(0, at).trim(), line.slice(at + 1).trim()] as HeaderEntry) : null
+    })
+    .filter((header): header is HeaderEntry => header != null)
+  const body = draft.bodyIsBase64 ? draft.body : b64encode(fromText(draft.body))
+  return { method: draft.method, url: draft.url, headers, body, insecureTls: draft.insecureTls }
 }
 
 function pathOf(url: string): string {
@@ -257,20 +422,14 @@ function textKind(body: string): MessageParts['kind'] {
 
 /* ---------------------------------- réponse -------------------------------- */
 
-let responseView: HTMLElement | null = null
-/** Emplacement du volet de réponse dans la grille (remplacé sur place à chaque envoi). */
-let responseSlot: HTMLElement | null = null
-
-function responsePane(): HTMLElement {
-  // Même levier : la réponse déjà affichée est réutilisée pendant les redessins.
-  if (responseView && !busy && !error) return responseView
-  if (busy) {
+function responsePane(tab: ReplayTab): HTMLElement {
+  if (tab.busy) {
     return h('section', { class: 'pane-section response' }, statusHead(), h('div', { class: 'empty small' }, h('div', { class: 'label' }, 'en attente…')))
   }
-  if (error) {
-    return h('section', { class: 'pane-section response' }, statusHead(), h('div', { class: 'error-box mono' }, error))
+  if (tab.error) {
+    return h('section', { class: 'pane-section response' }, statusHead(), h('div', { class: 'error-box mono' }, tab.error))
   }
-  if (!result) {
+  if (!tab.result) {
     return h(
       'section',
       { class: 'pane-section response' },
@@ -278,11 +437,11 @@ function responsePane(): HTMLElement {
       h('div', { class: 'empty small' }, h('div', { class: 'big' }, 'Ctrl + Entrée'), h('div', { class: 'label' }, 'la réponse s’affiche ici')),
     )
   }
-  const parts = responseParts(result)
+  const parts = responseParts(tab.result)
   return h(
     'section',
     { class: 'pane-section response' },
-    statusHead(result),
+    statusHead(tab.result),
     h('div', { class: 'pane-scroll' }, MessageView(parts, modeFor(parts))),
   )
 }

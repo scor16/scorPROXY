@@ -7,7 +7,7 @@
 
 import { api } from '../lib/api'
 import { b64decode, isTextual, toText } from '../lib/bytes'
-import { displayUrl, formatBytes, formatMs } from '../lib/format'
+import { authority, displayUrl, formatBytes, formatMs } from '../lib/format'
 import { selectedFlow, state, subscribe, toast } from '../state/store'
 import type { Flow, Message } from '../types'
 import { h, icon, icons, mount } from './dom'
@@ -75,7 +75,8 @@ async function draw() {
     h('span', { class: 'label-sm' }, `#${flow.id}`),
     h('span', { class: `method ${flow.method.toLowerCase()}` }, flow.method),
     h('span', { class: 'label-sm' }, response ? String(response.status) : '···'),
-    h('span', { class: 'inspect-url mono truncate', attrs: { title: displayUrl(flow) } }, displayUrl(flow)),
+    // L'URL affichée s'arrête au domaine : la cible exacte est lue sur la ligne de départ.
+    h('span', { class: 'inspect-url mono truncate', attrs: { title: `origine ${origin(flow)}, cible ${flow.target || '/'}` } }, origin(flow)),
     h('span', { class: 'flex-1' }),
     h('span', { class: 'label-sm dim' }, `${formatBytes(flow.responseSize)} · ${formatMs(flow.durationMs)}`),
     h('button', { class: 'btn ghost sm', attrs: { title: 'Copier en curl' }, on: { click: () => void copy(toCurl(flow)) } }, icon(icons.copy), 'Curl'),
@@ -104,6 +105,11 @@ async function draw() {
     : null
 
   mount(root, head, compare, issues)
+}
+
+/** Origine seule (`https://hôte:port`) : le chemin est porté par la ligne de départ. */
+function origin(flow: Flow): string {
+  return `${flow.scheme}://${authority(flow)}`
 }
 
 /** Message stocké → parties affichables (corps textuel ou aperçu hexadécimal). */
