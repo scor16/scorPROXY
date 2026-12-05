@@ -1,0 +1,70 @@
+//! Catalogue des commandes : identifiant, résumé et paramètres.
+//!
+//! Une commande existe ici avant d'exister dans l'interface : le panneau, la CLI et le canal
+//! de contrôle l'appellent par son identifiant, et `cargo xtask layers` vérifie que la couche
+//! interface ne fait rien d'autre que passer par ce registre.
+
+/// Description d'une commande.
+pub struct CommandSpec {
+    pub id: &'static str,
+    pub summary: &'static str,
+    pub params: &'static [(&'static str, &'static str)],
+}
+
+pub const REGISTRY: &[CommandSpec] = &[
+    CommandSpec {
+        id: "app.state",
+        summary: "État de l'application : proxy, panneau actif, nombre de flux, écho, CA.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "proxy.start",
+        summary: "Démarre le proxy d'interception sur l'adresse configurée.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "proxy.stop",
+        summary: "Arrête le proxy d'interception.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "flows.list",
+        summary: "Journal complet (résumés, sans corps).",
+        params: &[],
+    },
+    CommandSpec {
+        id: "flows.get",
+        summary: "Un flux avec ses messages complets.",
+        params: &[("id", "identifiant du flux")],
+    },
+    CommandSpec {
+        id: "flows.delete",
+        summary: "Retire un flux du journal.",
+        params: &[("id", "identifiant du flux")],
+    },
+    CommandSpec {
+        id: "flows.clear",
+        summary: "Vide le journal.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "replay.draft",
+        summary: "Brouillon de rejeu d'un flux capturé (méthode, URL, entêtes, corps).",
+        params: &[("id", "identifiant du flux")],
+    },
+    CommandSpec {
+        id: "replay.send",
+        summary: "Envoie une requête à l'origine et renvoie la réponse.",
+        params: &[("request", "requête de rejeu (objet JSON)")],
+    },
+    CommandSpec {
+        id: "ui.panel",
+        summary: "Change le panneau actif (traffic, replay, settings).",
+        params: &[("panel", "nom du panneau")],
+    },
+];
+
+/// Description d'une commande par son identifiant.
+pub fn spec(id: &str) -> Option<&'static CommandSpec> {
+    REGISTRY.iter().find(|spec| spec.id == id)
+}

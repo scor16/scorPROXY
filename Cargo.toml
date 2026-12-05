@@ -1,0 +1,30 @@
+# Workspace de la refonte en Rust pur : proxy d'interception scorPROXY.
+#
+# Principe repris de Wordcraft (storytold/wordcraft) : des couches basses vers les hautes,
+# vérifiées par `cargo xtask layers`, et une interface qui ne change l'état que par des
+# commandes enregistrées dans le moteur, pour que la CLI, le canal de contrôle et les tests
+# puissent tout faire sans souris ni capture d'écran.
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+repository = "https://github.com/scor16/scorPROXY"
+
+[workspace.dependencies]
+# Couche réseau et protocole : reprise telle quelle de l'application Tauri (v0).
+scorproxy-core = { path = "crates/proxy" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+
+# Qualité (CLI de développement).
+clap = { version = "4", features = ["derive"] }

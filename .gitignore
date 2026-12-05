@@ -26,3 +26,7 @@ tools/bin/
 
 # Outil de capture compilé (source : tools/shoot.swift, voir CLAUDE.md)
 tools/shoot/shoot.app/
+
+# Workspace Rust pur
+/target
+crates/*/target
