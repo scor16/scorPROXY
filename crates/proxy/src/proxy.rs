@@ -43,6 +43,8 @@ pub struct ProxyConfig {
 pub struct RunningProxy {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
+    /// Identifiant, pour le diagnostic (le runtime vit dans la tâche du proxy).
+    runtime: Option<u64>,
 }
 
 impl RunningProxy {
@@ -67,12 +69,34 @@ pub async fn run(
     journal: Journal,
     config: ProxyConfig,
 ) -> Result<RunningProxy> {
-    // Le socket est ouvert *ici* : `bind` réussit dès cet appel et l'erreur de port occupé
-    // est immédiatement visible par l'appelant (hudsucker ne lie, sinon, que dans `start`).
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .map_err(Error::Io)?;
-    run_with_listener(listener, ca, journal, config).await
+    // Le proxy tourne dans son propre fil et son propre runtime : un appelant qui construit
+    // un runtime temporaire (CLI, interface) ne l'emporte pas en s'arrêtant. Le runtime et
+    // son garde d'entrée restent dans ce fil, donc `run` n'est plus concernée.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                let _ = tx.send(Err(Error::Proxy(err.to_string())));
+                return;
+            }
+        };
+        let result = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind(listen)
+                .await
+                .map_err(Error::Io)?;
+            run_with_listener(listener, ca, journal, config).await
+        });
+        let _ = tx.send(result);
+        // Le runtime vit tant que le fil tourne : il porte la tâche du proxy.
+        runtime.block_on(std::future::pending::<()>());
+    });
+    rx.recv()
+        .map_err(|_| Error::Proxy("démarrage du proxy interrompu".into()))?
 }
 
 /// Variante utilisant un `TcpListener` déjà ouvert (utile aux tests et au port 0).
@@ -81,6 +105,17 @@ pub async fn run_with_listener(
     ca: RcgenAuthority,
     journal: Journal,
     config: ProxyConfig,
+) -> Result<RunningProxy> {
+    run_with_listener_on(listener, ca, journal, config, None).await
+}
+
+/// Cœur commun : le runtime fourni est conservé une fois que le proxy accepte.
+async fn run_with_listener_on(
+    listener: tokio::net::TcpListener,
+    ca: RcgenAuthority,
+    journal: Journal,
+    config: ProxyConfig,
+    _runtime: Option<tokio::runtime::Runtime>,
 ) -> Result<RunningProxy> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     // Origine amont : racines publiques (webpki), plus les certificats supplémentaires
@@ -136,6 +171,7 @@ pub async fn run_with_listener(
     Ok(RunningProxy {
         shutdown: Some(shutdown_tx),
         task,
+        runtime: None,
     })
 }
 

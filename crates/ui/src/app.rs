@@ -40,6 +40,15 @@ impl Panel {
     }
 }
 
+/// Chemin des onglets conservés (répertoire de données de l'application).
+fn tabs_path() -> std::path::PathBuf {
+    scorproxy_core::settings::Settings::from_env()
+        .ca_dir
+        .parent()
+        .map(|dir| dir.join("replay-tabs.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("replay-tabs.json"))
+}
+
 /// Contexte egui, partagé avec l'abonnement pour réveiller la boucle de rendu.
 static REPAINT: std::sync::OnceLock<Mutex<Option<egui::Context>>> = std::sync::OnceLock::new();
 
@@ -143,11 +152,73 @@ impl App {
         }
     }
 
+    /// Restaure les onglets de replay conservés dans les préférences.
+    fn restore_tabs(data: &Arc<Mutex<PanelData>>) {
+        let path = tabs_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(saved) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        let Some(items) = saved.get("tabs").and_then(|value| value.as_array()) else {
+            return;
+        };
+        let Ok(mut data) = data.lock() else { return };
+        for item in items {
+            let flow_id = item.get("flow").and_then(|v| v.as_u64());
+            let title = item.get("title").and_then(|v| v.as_str());
+            let request = item.get("request").and_then(|v| v.as_str());
+            if let (Some(flow_id), Some(title), Some(request)) = (flow_id, title, request) {
+                data.tabs.push(ReplayTab {
+                    flow_id,
+                    title: title.to_string(),
+                    request: request.to_string(),
+                    result: None,
+                    error: None,
+                    busy: false,
+                });
+            }
+        }
+        data.active_tab = saved
+            .get("active")
+            .and_then(|v| v.as_u64())
+            .or_else(|| data.tabs.first().map(|tab| tab.flow_id));
+    }
+
+    /// Enregistre les onglets de replay (brouillons édités compris).
+    fn save_tabs(&self) {
+        let Ok(data) = self.data.lock() else { return };
+        let tabs: Vec<Value> = data
+            .tabs
+            .iter()
+            .map(|tab| serde_json::json!({ "flow": tab.flow_id, "title": tab.title, "request": tab.request }))
+            .collect();
+        let value = serde_json::json!({ "tabs": tabs, "active": data.active_tab });
+        let path = tabs_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, value.to_string());
+    }
+
     /// Construit l'application autour d'un état moteur partagé (même instance que la CLI ou
     /// le canal de contrôle).
     pub fn new(state: Arc<AppState>) -> Self {
         let data = Arc::new(Mutex::new(PanelData::default()));
         subscribe(state.journal.clone(), data.clone());
+        Self::restore_tabs(&data);
+        // Démarrage automatique : ouvrir l'application suffit pour capturer, comme dans
+        // l'application Tauri. L'écoute est abandonnée si le port est pris, sans bloquer.
+        let auto = state.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            if let Ok(runtime) = runtime {
+                let _ = runtime.block_on(execute(&auto, "proxy.start", &Value::Null));
+            }
+        });
         Self {
             state,
             data,
@@ -198,6 +269,7 @@ impl App {
 
     /// Applique le résultat d'une commande aux données affichées.
     fn settle(&mut self, action: Action, result: Result<Value, String>) {
+        let touches_tabs = matches!(action, Action::OpenReplay(_) | Action::CloseTab(_));
         match (action, result) {
             (Action::SelectFlow(_), Ok(value)) => {
                 if let Ok(flow) = serde_json::from_value::<scorproxy_core::capture::Flow>(value) {
@@ -270,6 +342,9 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if touches_tabs {
+            self.save_tabs();
         }
     }
 
@@ -348,6 +423,10 @@ fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_tabs();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Ok(mut slot) = repaint().lock()
             && slot.is_none()
@@ -540,5 +619,8 @@ impl eframe::App for App {
             self.dispatch(action, ctx);
         }
         self.publish_view();
+        if ctx.input(|input| input.pointer.any_released() || !input.raw.events.is_empty()) {
+            self.save_tabs();
+        }
     }
 }
