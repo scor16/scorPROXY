@@ -40,6 +40,13 @@ impl Panel {
     }
 }
 
+/// Contexte egui, partagé avec l'abonnement pour réveiller la boucle de rendu.
+static REPAINT: std::sync::OnceLock<Mutex<Option<egui::Context>>> = std::sync::OnceLock::new();
+
+fn repaint() -> &'static Mutex<Option<egui::Context>> {
+    REPAINT.get_or_init(|| Mutex::new(None))
+}
+
 /// Résultat d'une commande exécutée en arrière-plan, appliqué au tour suivant.
 type Outcome = Arc<Mutex<Option<(Action, Result<Value, String>)>>>;
 
@@ -222,7 +229,10 @@ impl App {
 
     /// Publie la vue texte (`ui.inspect`) : l'interface se laisse inspecter sans capture.
     fn publish_view(&mut self) {
-        let Ok(data) = self.data.lock() else { return };
+        let Ok(mut data) = self.data.lock() else {
+            return;
+        };
+        data.flows = self.state.journal.summaries();
         let view = panels::describe_view(
             &data,
             self.panel.id(),
@@ -262,6 +272,9 @@ impl App {
 
 /// S'abonne au journal et alimente les panels à chaque événement.
 fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
+    // Les flux viennent directement du journal (`PanelData::flows` est resynchronisé à chaque
+    // image) : l'abonnement ne sert qu'à réveiller la boucle de rendu et à vider le détail.
+    let repaint = repaint();
     let mut events = journal.subscribe();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -269,12 +282,15 @@ fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
             .build();
         let Ok(runtime) = runtime else { return };
         runtime.block_on(async move {
-            let data = data;
             loop {
                 match events.recv().await {
                     Ok(event) => {
-                        if let Ok(mut guard) = data.lock() {
-                            panels::apply_event(&mut guard, &event);
+                        let cleared = matches!(event, scorproxy_core::capture::Event::FlowsCleared);
+                        if cleared && let Ok(mut guard) = data.lock() {
+                            guard.detail = None;
+                        }
+                        if let Some(ctx) = repaint.lock().ok().and_then(|slot| slot.clone()) {
+                            ctx.request_repaint();
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -287,6 +303,11 @@ fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Ok(mut slot) = repaint().lock()
+            && slot.is_none()
+        {
+            *slot = Some(ctx.clone());
+        }
         if let Some((action, result)) = self.outcome.lock().ok().and_then(|mut slot| slot.take()) {
             self.settle(action, result);
         }
@@ -360,14 +381,10 @@ impl eframe::App for App {
                 // Journal en haut (toute la largeur), inspecteur en bas : même disposition
                 // que l'application Tauri.
                 let total = ctx.available_rect().height();
-                let flows = self
-                    .data
-                    .lock()
-                    .map(|d| PanelData {
-                        flows: d.flows.clone(),
-                        ..PanelData::default()
-                    })
-                    .unwrap_or_default();
+                let flows = PanelData {
+                    flows: self.state.journal.summaries(),
+                    ..PanelData::default()
+                };
                 egui::TopBottomPanel::bottom("inspector")
                     .resizable(true)
                     .default_height(total * 0.45)

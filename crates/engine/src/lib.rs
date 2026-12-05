@@ -27,6 +27,8 @@ pub struct AppState {
     pub panel: Mutex<String>,
     /// Dernière vue texte publiée par l'interface (`ui.inspect`).
     pub view: Mutex<Value>,
+    /// Dernières publications de vue (diagnostic).
+    pub view_log: Mutex<Vec<Value>>,
 }
 
 impl AppState {
@@ -39,6 +41,7 @@ impl AppState {
             echo: Mutex::new(None),
             panel: Mutex::new("traffic".into()),
             view: Mutex::new(Value::Null),
+            view_log: Mutex::new(Vec::new()),
         })
     }
 

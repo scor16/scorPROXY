@@ -3230,6 +3230,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "image",
+ "scorproxy-control",
  "scorproxy-core",
  "scorproxy-engine",
  "serde_json",

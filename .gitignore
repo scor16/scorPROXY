@@ -30,3 +30,6 @@ tools/shoot/shoot.app/
 # Workspace Rust pur
 /target
 crates/*/target
+
+# Notes locales (non versionnées)
+CLAUDE.local.md
