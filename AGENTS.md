@@ -53,6 +53,7 @@ cargo run -p scorproxy-cli -- commands             # catalogue des commandes
 cargo run -p scorproxy-cli -- run app.state        # état de l'application
 cargo run -p scorproxy-cli -- run demo.seed        # trois flux de démonstration
 cargo run -p scorproxy-cli -- run ui.inspect       # ce que l'interface affiche, en JSON
+cargo test -p scorproxy-ui                         # parcours de bout en bout hors écran
 cargo run -p scorproxy-core --bin echo -- 127.0.0.1:8888   # cible de test HTTP
 ```
 
@@ -71,6 +72,22 @@ dans `~/Library/Application Support/scorPROXY/control-key` (droits 600) et réut
 Le protocole est une ligne JSON par requête : `{"id":1,"method":"execute",
 "params":{"command":"flows.list","params":null}}`. Méthodes : `auth`, `commands`, `state`,
 `execute`. Le canal refuse un pair hors boucle locale et toute commande avant authentification.
+
+## Parcours de bout en bout
+
+Toute modification de l'interface se vérifie par `cargo test -p scorproxy-ui` : le test
+`parcours` (`crates/ui/tests/parcours.rs`) rend l'interface hors écran avec un vrai pointeur
+simulé et vérifie l'enchaînement complet.
+
+1. Trois flux arrivent dans le journal.
+2. Un clic sur une rangée sélectionne le flux et l'inspecteur affiche sa requête et sa réponse.
+3. `replay.draft` ouvre un onglet et ramène sur le panneau Replay.
+4. Un second clic dans le journal suit encore la rangée visée.
+5. Un clic sur un onglet du replay le réactive.
+
+Les positions de clic ne sont pas devinées : elles viennent des rectangles relevés à l'image
+(`App::hits`), et l'état attendu est lu dans la vue publiée (`ui.inspect`). Si une modification
+casse un pas, le test échoue avant tout commit.
 
 ## Interface
 

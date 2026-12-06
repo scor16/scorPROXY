@@ -85,12 +85,18 @@ pub struct Hits {
 impl Hits {
     /// Rangée du flux dans le journal.
     pub fn flow(&self, id: u64) -> Option<egui::Rect> {
-        self.flows.iter().find(|(flow, _)| *flow == id).map(|(_, rect)| *rect)
+        self.flows
+            .iter()
+            .find(|(flow, _)| *flow == id)
+            .map(|(_, rect)| *rect)
     }
 
     /// Onglet du flux dans le replay.
     pub fn tab(&self, id: u64) -> Option<egui::Rect> {
-        self.tabs.iter().find(|(flow, _)| *flow == id).map(|(_, rect)| *rect)
+        self.tabs
+            .iter()
+            .find(|(flow, _)| *flow == id)
+            .map(|(_, rect)| *rect)
     }
 }
 
@@ -338,6 +344,21 @@ impl App {
             listen_shown: listen,
             app_state: Value::Null,
             outcome: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Une commande lancée par l'interface attend encore son résultat.
+    pub fn busy(&self) -> bool {
+        self.outcome
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Prend le résultat de la demande précédente, s'il est arrivé.
+    fn poll_outcome(&mut self) {
+        if let Some((action, result)) = self.outcome.lock().ok().and_then(|mut slot| slot.take()) {
+            self.settle(action, result);
         }
     }
 
@@ -604,9 +625,12 @@ impl eframe::App for App {
                 wake_ctx.request_repaint();
             });
         }
-        if let Some((action, result)) = self.outcome.lock().ok().and_then(|mut slot| slot.take()) {
-            self.settle(action, result);
-        }
+        // Les actions demandées s'exécutent dans un fil (le registre ne bloque pas le
+        // rendu), mais le test hors écran rend une image : sans runtime, le résultat ne
+        // reviendrait jamais. On attend donc le résultat de la demande précédente avant de
+        // rendre, une image de retard au plus. Sur une vraie fenêtre, le réveil du fil rend
+        // l'attente invisible.
+        self.poll_outcome();
         self.read_state();
         // Le panneau actif vit dans le moteur (`ui.panel`) : une commande venue du canal le
         // change, et l'interface doit suivre à l'image suivante.
