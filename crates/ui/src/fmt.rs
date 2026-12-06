@@ -260,3 +260,103 @@ pub fn response_job(response: &StoredResponse, theme: &Theme) -> LayoutJob {
         theme,
     )
 }
+
+/// Largeur au-delà de laquelle un corps JSON est indenté (même règle que la v0).
+const JSON_WIDTH: usize = 88;
+
+/// Largeur du plus large conteneur d'une valeur JSON (sans indentation).
+fn widest_container(value: &serde_json::Value) -> usize {
+    let own = value.to_string().len();
+    let inner = match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(widest_container)
+            .max()
+            .map(|inner| if inner > 0 { inner + 2 } else { 0 })
+            .unwrap_or(0),
+        serde_json::Value::Object(entries) => entries
+            .iter()
+            .map(|(key, item)| key.len() + 2 + widest_container(item) + 3)
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    };
+    own.max(inner)
+}
+
+/// Corps Pretty : JSON reformaté sur deux espaces s'il dépasse la largeur de lecture,
+/// compact s'il tient sur une ligne. Les autres corps restent tels quels.
+pub fn pretty_body(text: &str, kind: BodyKind) -> String {
+    if kind != BodyKind::Json {
+        return text.to_string();
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => {
+            let compact = value.to_string();
+            if widest_container(&value) > JSON_WIDTH {
+                serde_json::to_string_pretty(&value).unwrap_or(compact)
+            } else {
+                compact
+            }
+        }
+        Err(_) => text.to_string(),
+    }
+}
+
+/// Une ligne prête à afficher : son texte (pour la recherche et la copie) et son rendu.
+pub struct Line {
+    pub number: usize,
+    pub text: String,
+    pub job: LayoutJob,
+}
+
+/// Message en lignes numérotées, dans l'ordre d'un message HTTP : ligne de départ (1),
+/// entêtes, ligne vide, corps. Rien ne reste vide en tête.
+pub fn message_lines(
+    start: &str,
+    headers: &[(String, String)],
+    content: Option<&str>,
+    kind: BodyKind,
+    theme: &Theme,
+) -> Vec<Line> {
+    let mut rows: Vec<(String, LayoutJob)> = Vec::new();
+    let mut job = LayoutJob::default();
+    start_line(&mut job, start, theme);
+    rows.push((start.to_string(), job));
+    for (name, value) in headers {
+        let mut job = LayoutJob::default();
+        header_line(&mut job, name, value, theme);
+        rows.push((format!("{}: {value}", header_case(name)), job));
+    }
+    let mut empty = LayoutJob::default();
+    empty.append("\n", 0.0, TextFormat::default());
+    rows.push((String::new(), empty));
+    if let Some(text) = content.filter(|text| !text.is_empty()) {
+        for line in pretty_body(text, kind).split('\n') {
+            let mut job = LayoutJob::default();
+            body(&mut job, line, kind, theme);
+            job.append("\n", 0.0, TextFormat::default());
+            rows.push((line.to_string(), job));
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, (text, job))| Line {
+            number: index + 1,
+            text,
+            job,
+        })
+        .collect()
+}
+
+/// Lignes d'un message stocké (texte lisible, sinon mention des octets binaires).
+pub fn stored_lines(start: &str, message: &StoredMessage, theme: &Theme) -> Vec<Line> {
+    let text = body_text(message);
+    message_lines(
+        start,
+        &message.headers,
+        text.as_deref().map(|text| text.trim_end_matches('\n')),
+        message.kind,
+        theme,
+    )
+}

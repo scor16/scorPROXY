@@ -8,6 +8,7 @@ pub mod app;
 pub mod editor;
 pub mod fmt;
 pub mod panels;
+pub mod split;
 pub mod theme;
 
 pub use app::App;

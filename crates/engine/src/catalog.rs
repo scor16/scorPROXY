@@ -23,6 +23,11 @@ pub const REGISTRY: &[CommandSpec] = &[
         params: &[],
     },
     CommandSpec {
+        id: "proxy.listen",
+        summary: "Change l'adresse d'écoute du proxy (proxy arrêté) : `127.0.0.1:8080`.",
+        params: &[("listen", "adresse d'écoute")],
+    },
+    CommandSpec {
         id: "proxy.stop",
         summary: "Arrête le proxy d'interception.",
         params: &[],
@@ -76,6 +81,11 @@ pub const REGISTRY: &[CommandSpec] = &[
         id: "ui.panel",
         summary: "Change le panneau actif (traffic, replay, settings).",
         params: &[("panel", "nom du panneau")],
+    },
+    CommandSpec {
+        id: "ui.select",
+        summary: "Sélectionne un flux dans le panneau Traffic (null pour vider l'inspecteur).",
+        params: &[("id", "identifiant du flux, ou null")],
     },
 ];
 

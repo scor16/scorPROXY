@@ -22,27 +22,76 @@ pub use catalog::{CommandSpec, REGISTRY, spec};
 pub struct AppState {
     pub journal: Journal,
     pub settings: Settings,
+    /// Adresse d'écoute choisie à l'exécution (`proxy.listen`) : partie du réglage, elle
+    /// est écrite par la commande et lue au démarrage du proxy.
+    pub listen: Mutex<String>,
     pub proxy: Mutex<Option<RunningProxy>>,
     pub echo: Mutex<Option<SocketAddr>>,
     pub panel: Mutex<String>,
+    /// Dernier onglet de rejeu demandé par `replay.draft` : l'interface l'ouvre au réveil.
+    pub active_replay: Mutex<Option<u64>>,
+    /// Flux sélectionné (`ui.select`) : la sélection appartient au moteur, le clic dans la
+    /// fenêtre et le canal écrivent le même champ.
+    pub selection: Mutex<Option<u64>>,
     /// Dernière vue texte publiée par l'interface (`ui.inspect`).
     pub view: Mutex<Value>,
     /// Dernières publications de vue (diagnostic).
     pub view_log: Mutex<Vec<Value>>,
+    /// Rappel de réveil de l'interface : une commande venue de l'extérieur (canal, CLI)
+    /// change l'état que la fenêtre affiche, et rien ne garantit un événement de saisie
+    /// pour la redessiner.
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl AppState {
     pub fn new(settings: Settings) -> Arc<Self> {
         let journal = Journal::new(settings.max_flows, 4_096);
+        let listen = settings.listen.clone();
         Arc::new(Self {
             journal,
             settings,
+            listen: Mutex::new(listen),
             proxy: Mutex::new(None),
             echo: Mutex::new(None),
             panel: Mutex::new("traffic".into()),
+            active_replay: Mutex::new(None),
+            selection: Mutex::new(None),
             view: Mutex::new(Value::Null),
             view_log: Mutex::new(Vec::new()),
+            wake: Mutex::new(None),
         })
+    }
+
+    /// Abonne l'interface au réveil de rendu (une interface à la fois).
+    pub fn on_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut slot) = self.wake.lock() {
+            *slot = Some(Arc::new(wake));
+        }
+    }
+
+    /// Change le panneau actif et réveille l'interface : une commande venue du canal doit
+    /// s'afficher sans attendre un mouvement de souris.
+    pub fn wake_panel(&self, panel: &str) {
+        if let Ok(mut slot) = self.panel.lock() {
+            *slot = panel.to_string();
+        }
+        self.wake();
+    }
+
+    /// Réveille l'interface abonnée, s'il y en a une.
+    fn wake(&self) {
+        let wake = self.wake.lock().ok().and_then(|slot| slot.clone());
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Adresse d'écoute courante, validée : `127.0.0.1:8080` par défaut.
+    pub fn listen_now(&self) -> String {
+        self.listen
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_else(|_| self.settings.listen.clone())
     }
 
     /// Proxy à l'écoute ou non, avec l'adresse configurée.
@@ -96,6 +145,13 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
         }
         "replay.draft" => {
             let flow = param_id(params)?;
+            // Demander le brouillon d'un flux, c'est être en train de le rejouer : l'onglet
+            // s'active et le panneau Replay s'ouvre, que la demande vienne du clic ou du
+            // canal.
+            if let Ok(mut slot) = state.active_replay.lock() {
+                *slot = Some(flow);
+            }
+            state.wake_panel("replay");
             match state.journal.get(flow) {
                 Some(record) => Ok(serde_json::to_value(
                     scorproxy_core::model::replay_from_record(&record),
@@ -132,10 +188,55 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
             if let Ok(mut slot) = state.panel.lock() {
                 *slot = panel.clone();
             }
+            state.wake_panel(&panel);
             Ok(json!({ "panel": panel }))
         }
+        "ui.select" => {
+            // `id` absent ou nul vide l'inspecteur. Un identifiant inconnu est refusé pour
+            // que le canal ne puisse pas afficher une sélection fantôme.
+            let id = match params.get("id") {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    let id = value
+                        .as_u64()
+                        .ok_or("paramètre `id` attendu (entier ou null)")?;
+                    if state.journal.get(id).is_none() {
+                        return Err(format!("flux {id} inconnu"));
+                    }
+                    Some(id)
+                }
+            };
+            if let Ok(mut slot) = state.selection.lock() {
+                *slot = id;
+            }
+            state.wake();
+            Ok(json!({ "id": id }))
+        }
+        "proxy.listen" => {
+            // Nouvelle adresse d'écoute. Acceptée proxy arrêté seulement : changer de port
+            // en cours d'écoute demanderait de relancer le proxy sous la main de la
+            // commande, et cacher ce redémarrage donnerait un état faux si le nouveau port
+            // est pris.
+            let listen = params
+                .get("listen")
+                .and_then(Value::as_str)
+                .ok_or("paramètre `listen` attendu (`127.0.0.1:8080`)")?
+                .trim()
+                .to_string();
+            let addr: SocketAddr = listen
+                .parse()
+                .map_err(|_| format!("adresse invalide : {listen}"))?;
+            if state.proxy_running() {
+                return Err("arrêtez le proxy avant de changer son port".into());
+            }
+            if let Ok(mut slot) = state.listen.lock() {
+                *slot = addr.to_string();
+            }
+            state.wake();
+            Ok(json!({ "listen": addr.to_string() }))
+        }
         "app.state" => Ok(json!({
-            "proxy": { "running": state.proxy_running(), "listen": state.settings.listen },
+            "proxy": { "running": state.proxy_running(), "listen": state.listen_now() },
             "panel": state.panel.lock().map(|p| p.clone()).unwrap_or_default(),
             "flows": state.journal.len(),
             "echo": state.echo.lock().ok().and_then(|e| *e).map(|a| a.to_string()),
@@ -163,10 +264,13 @@ fn param_id(params: &Value) -> Result<u64, String> {
 }
 
 async fn start_proxy(state: &Arc<AppState>) -> CommandResult {
+    let configured = state.listen_now();
     if state.proxy_running() {
-        return Ok(json!({ "running": true, "listen": state.settings.listen }));
+        return Ok(json!({ "running": true, "listen": configured }));
     }
-    let listen: SocketAddr = state.settings.listen_addr().map_err(|e| e.to_string())?;
+    let listen: SocketAddr = configured
+        .parse()
+        .map_err(|_| format!("adresse invalide : {configured}"))?;
     let (authority, files) =
         scorproxy_core::certs::load(&state.settings.ca_config()).map_err(|e| e.to_string())?;
     let running = proxy::run(

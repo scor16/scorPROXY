@@ -38,6 +38,23 @@ impl Panel {
             Panel::Settings => "settings",
         }
     }
+
+    /// Pictogramme du rail de navigation (glyphes monochromes, sans police d'icônes).
+    fn glyph(self) -> &'static str {
+        match self {
+            Panel::Traffic => "≋",
+            Panel::Replay => "↻",
+            Panel::Settings => "⚙",
+        }
+    }
+
+    fn from_id(id: &str) -> Self {
+        match id {
+            "replay" => Panel::Replay,
+            "settings" => Panel::Settings,
+            _ => Panel::Traffic,
+        }
+    }
 }
 
 /// Chemin des onglets conservés (répertoire de données de l'application).
@@ -56,6 +73,27 @@ fn repaint() -> &'static Mutex<Option<egui::Context>> {
     REPAINT.get_or_init(|| Mutex::new(None))
 }
 
+/// Zones cliquables relevées à la dernière image (journal et onglets de replay).
+#[derive(Default, Clone)]
+pub struct Hits {
+    /// Rangées du journal : identifiant du flux et rectangle à l'écran.
+    pub flows: Vec<(u64, egui::Rect)>,
+    /// Barre d'onglets du replay : identifiant du flux et rectangle.
+    pub tabs: Vec<(u64, egui::Rect)>,
+}
+
+impl Hits {
+    /// Rangée du flux dans le journal.
+    pub fn flow(&self, id: u64) -> Option<egui::Rect> {
+        self.flows.iter().find(|(flow, _)| *flow == id).map(|(_, rect)| *rect)
+    }
+
+    /// Onglet du flux dans le replay.
+    pub fn tab(&self, id: u64) -> Option<egui::Rect> {
+        self.tabs.iter().find(|(flow, _)| *flow == id).map(|(_, rect)| *rect)
+    }
+}
+
 /// Résultat d'une commande exécutée en arrière-plan, appliqué au tour suivant.
 type Outcome = Arc<Mutex<Option<(Action, Result<Value, String>)>>>;
 
@@ -65,9 +103,20 @@ pub struct App {
     data: Arc<Mutex<PanelData>>,
     panel: Panel,
     filter: String,
+    /// Cartes des zones cliquables de la dernière image : journal (une par flux) et onglets
+    /// du replay. Publiques pour le parcours de bout en bout (`examples/walk.rs`), qui clique
+    /// à une vraie position sans souris.
+    pub hits: Hits,
+    /// Proportion de l'inspecteur et du replay (part du volet de gauche), réglée à la
+    /// poignée. Gardée pour la session : c'est une préférence d'affichage, pas un état moteur.
+    split_detail: f32,
+    split_replay: f32,
+    /// Texte du champ d'adresse d'écoute (Réglages), borné à la longueur du champ.
+    listen_edit: String,
+    /// Adresse affichée par le moteur dans la vue publiée : le champ ne se resynchronise
+    /// que si elle change (une réécriture par image réinitialiserait le curseur).
+    listen_shown: String,
     app_state: Value,
-    selected: Option<u64>,
-    detail: Option<scorproxy_core::capture::Flow>,
     /// Résultat d'une commande exécutée en arrière-plan (appliqué au tour suivant).
     outcome: Outcome,
 }
@@ -152,6 +201,49 @@ impl App {
         }
     }
 
+    /// Lit le journal du moteur et alimente le panneau Traffic : c'est le chemin qu'emprunte
+    /// un flux injecté par `demo.seed` ou une capture arrivée pendant l'arrêt du panneau.
+    pub fn sync_traffic(&self) {
+        let flows = self.state.journal.summaries();
+        if let Ok(mut data) = self.data.lock() {
+            data.flows = flows;
+        }
+    }
+
+    /// Ajoute à la fenêtre un onglet de rejeu demandé depuis le canal et l'active. Aucune
+    /// action : l'onglet ne fait que refléter `replay.draft`, déjà exécuté par le canal.
+    fn sync_tabs(state: &Arc<AppState>, data: &Arc<Mutex<PanelData>>) {
+        let Ok(mut data) = data.lock() else { return };
+        let flow_id = match state.active_replay.lock() {
+            Ok(slot) => match *slot {
+                Some(id) => id,
+                None => return,
+            },
+            Err(_) => return,
+        };
+        if !data.tabs.iter().any(|tab| tab.flow_id == flow_id) {
+            let title = state
+                .journal
+                .get(flow_id)
+                .map(|record| format!("{} {}{}", record.method, record.host, record.target))
+                .unwrap_or_else(|| format!("flux {flow_id}"));
+            let draft = state
+                .journal
+                .get(flow_id)
+                .map(|record| scorproxy_core::model::replay_from_record(&record))
+                .unwrap_or(ReplayRequest {
+                    method: "GET".into(),
+                    url: String::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    insecure_tls: true,
+                    line: None,
+                });
+            data.tabs.push(ReplayTab::new(flow_id, title, &draft));
+        }
+        data.active_tab = Some(flow_id);
+    }
+
     /// Restaure les onglets de replay conservés dans les préférences.
     fn restore_tabs(data: &Arc<Mutex<PanelData>>) {
         let path = tabs_path();
@@ -170,14 +262,21 @@ impl App {
             let title = item.get("title").and_then(|v| v.as_str());
             let request = item.get("request").and_then(|v| v.as_str());
             if let (Some(flow_id), Some(title), Some(request)) = (flow_id, title, request) {
-                data.tabs.push(ReplayTab {
+                let mut tab = ReplayTab::new(
                     flow_id,
-                    title: title.to_string(),
-                    request: request.to_string(),
-                    result: None,
-                    error: None,
-                    busy: false,
-                });
+                    title.to_string(),
+                    &ReplayRequest {
+                        method: "GET".into(),
+                        url: String::new(),
+                        headers: Vec::new(),
+                        body: String::new(),
+                        insecure_tls: true,
+                        line: None,
+                    },
+                );
+                tab.request = request.to_string();
+                tab.line_cache = String::new();
+                data.tabs.push(tab);
             }
         }
         data.active_tab = saved
@@ -219,14 +318,25 @@ impl App {
                 let _ = runtime.block_on(execute(&auto, "proxy.start", &Value::Null));
             }
         });
+        // Le panneau actif appartient au moteur : l'interface repart de ce qu'il portait
+        // (interface relancée, commande venue du canal pendant l'arrêt).
+        let panel = state
+            .panel
+            .lock()
+            .map(|panel| Panel::from_id(&panel))
+            .unwrap_or(Panel::Traffic);
+        let listen = state.listen_now();
         Self {
             state,
             data,
-            panel: Panel::Traffic,
+            panel,
             filter: String::new(),
+            hits: Hits::default(),
+            split_detail: 0.5,
+            split_replay: 0.5,
+            listen_edit: listen.clone(),
+            listen_shown: listen,
             app_state: Value::Null,
-            selected: None,
-            detail: None,
             outcome: Arc::new(Mutex::new(None)),
         }
     }
@@ -250,6 +360,15 @@ impl App {
                 Action::SetPanel(panel) => {
                     ("ui.panel", serde_json::json!({ "panel": panel }), None)
                 }
+                Action::SetListen(listen) => (
+                    "proxy.listen",
+                    serde_json::json!({ "listen": listen }),
+                    None,
+                ),
+                // Traité dans `update` avant l'envoi : jamais dispatché tel quel.
+                Action::ReplayFlow(id) => {
+                    ("replay.draft", serde_json::json!({ "id": id }), Some(*id))
+                }
                 Action::OpenReplay(id) => ("replay.draft", serde_json::json!({ "id": id }), None),
                 Action::SendReplay(id) => ("replay.send", Value::Null, Some(*id)),
                 Action::CloseTab(_) => ("app.state", Value::Null, None),
@@ -269,23 +388,24 @@ impl App {
 
     /// Applique le résultat d'une commande aux données affichées.
     fn settle(&mut self, action: Action, result: Result<Value, String>) {
-        let touches_tabs = matches!(action, Action::OpenReplay(_) | Action::CloseTab(_));
+        let touches_tabs = matches!(
+            action,
+            Action::OpenReplay(_) | Action::CloseTab(_) | Action::ReplayFlow(_)
+        );
         match (action, result) {
-            (Action::SelectFlow(_), Ok(value)) => {
-                if let Ok(flow) = serde_json::from_value::<scorproxy_core::capture::Flow>(value) {
-                    self.detail = Some(flow);
-                }
-            }
             (Action::SetPanel(panel), _) => {
-                self.panel = match panel.as_str() {
-                    "replay" => Panel::Replay,
-                    "settings" => Panel::Settings,
-                    _ => Panel::Traffic,
-                };
+                self.panel = Panel::from_id(&panel);
+            }
+            (Action::SetListen(listen), Ok(_)) => {
+                self.listen_edit = listen.clone();
+                self.listen_shown = listen;
+            }
+            (Action::ReplayFlow(id), _) => {
+                self.panel = Panel::Replay;
+                let _ = id;
             }
             (Action::DeleteFlow(_) | Action::ClearFlows, _) => {
-                self.selected = None;
-                self.detail = None;
+                self.select(None);
             }
             (Action::OpenReplay(id), Ok(value)) => {
                 if let (Ok(request), Ok(mut data)) = (
@@ -298,14 +418,11 @@ impl App {
                             .split_once("://")
                             .map(|(_, rest)| rest.to_string())
                             .unwrap_or_else(|| request.url.clone());
-                        data.tabs.push(ReplayTab {
-                            flow_id: id,
-                            title: format!("{} {}", request.method, title),
-                            request: panels::draft_text(&request),
-                            result: None,
-                            error: None,
-                            busy: false,
-                        });
+                        data.tabs.push(ReplayTab::new(
+                            id,
+                            format!("{} {}", request.method, title),
+                            &request,
+                        ));
                     }
                     data.active_tab = Some(id);
                     self.panel = Panel::Replay;
@@ -350,16 +467,19 @@ impl App {
 
     /// Publie la vue texte (`ui.inspect`) : l'interface se laisse inspecter sans capture.
     fn publish_view(&mut self) {
+        let flows = self.state.journal.summaries();
         let Ok(mut data) = self.data.lock() else {
             return;
         };
-        data.flows = self.state.journal.summaries();
+        data.flows = flows;
+        let selected = self.selected();
+        let detail = selected.and_then(|id| self.state.journal.get(id));
         let view = panels::describe_view(
             &data,
             self.panel.id(),
-            self.selected,
+            selected,
             &self.filter,
-            self.detail.as_ref(),
+            detail.as_ref(),
         );
         drop(data);
         let state = self.state.clone();
@@ -371,6 +491,45 @@ impl App {
                 &state,
                 "ui.publish",
                 &serde_json::json!({ "view": view }),
+            ));
+        }
+    }
+
+    /// Relit le journal du moteur (Traffic) et abandonne une sélection disparue.
+    fn read_traffic(&mut self) {
+        self.sync_traffic();
+        let flows = match self.data.lock() {
+            Ok(data) => data.flows.clone(),
+            Err(_) => return,
+        };
+        if let Some(id) = self.selected()
+            && !flows.iter().any(|flow| flow.id == id)
+        {
+            self.select(None);
+        }
+    }
+
+    /// Flux sélectionné, lu dans le moteur : le clic et `ui.select` écrivent le même champ.
+    fn selected(&self) -> Option<u64> {
+        self.state
+            .selection
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .filter(|id| self.state.journal.get(*id).is_some())
+    }
+
+    /// Change la sélection par la commande du registre, jamais en direct.
+    fn select(&self, id: Option<u64>) {
+        let state = self.state.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(runtime) = runtime {
+            let _ = runtime.block_on(execute(
+                &state,
+                "ui.select",
+                &serde_json::json!({ "id": id }),
             ));
         }
     }
@@ -393,8 +552,9 @@ impl App {
 
 /// S'abonne au journal et alimente les panels à chaque événement.
 fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
-    // Les flux viennent directement du journal (`PanelData::flows` est resynchronisé à chaque
-    // image) : l'abonnement ne sert qu'à réveiller la boucle de rendu et à vider le détail.
+    // Le panneau Traffic et l'inspecteur lisent le journal directement à chaque image.
+    // L'abonnement ne sert qu'à réveiller la fenêtre et à oublier un détail vidé avec le
+    // journal.
     let repaint = repaint();
     let mut events = journal.subscribe();
     std::thread::spawn(move || {
@@ -406,8 +566,9 @@ fn subscribe(journal: Journal, data: Arc<Mutex<PanelData>>) {
             loop {
                 match events.recv().await {
                     Ok(event) => {
-                        let cleared = matches!(event, scorproxy_core::capture::Event::FlowsCleared);
-                        if cleared && let Ok(mut guard) = data.lock() {
+                        if matches!(event, scorproxy_core::capture::Event::FlowsCleared)
+                            && let Ok(mut guard) = data.lock()
+                        {
                             guard.detail = None;
                         }
                         if let Some(ctx) = repaint.lock().ok().and_then(|slot| slot.clone()) {
@@ -432,100 +593,210 @@ impl eframe::App for App {
             && slot.is_none()
         {
             *slot = Some(ctx.clone());
+            // Une commande venue du canal doit redessiner la fenêtre sans attendre un
+            // mouvement de souris. Le brouillon étant demandé par le canal, il n'a pas
+            // transité par un clic : la fenêtre reprend l'onglet actif du moteur.
+            let wake_ctx = ctx.clone();
+            let wake_state = Arc::clone(&self.state);
+            let wake_data = Arc::clone(&self.data);
+            self.state.on_wake(move || {
+                App::sync_tabs(&wake_state, &wake_data);
+                wake_ctx.request_repaint();
+            });
         }
         if let Some((action, result)) = self.outcome.lock().ok().and_then(|mut slot| slot.take()) {
             self.settle(action, result);
         }
         self.read_state();
+        // Le panneau actif vit dans le moteur (`ui.panel`) : une commande venue du canal le
+        // change, et l'interface doit suivre à l'image suivante.
+        if let Some(panel) = self.app_state["panel"].as_str() {
+            let panel = Panel::from_id(panel);
+            if panel != self.panel {
+                self.panel = panel;
+                if panel == Panel::Traffic {
+                    self.read_traffic();
+                } else if panel == Panel::Replay {
+                    Self::sync_tabs(&self.state, &self.data);
+                }
+            }
+        }
+        let default_listen = self.state.listen_now();
+        if default_listen != self.listen_shown {
+            self.listen_shown = default_listen.clone();
+            if !ctx.wants_keyboard_input() {
+                self.listen_edit = default_listen.clone();
+            }
+        }
         let theme = theme::DARK;
         theme::apply(ctx, &theme);
         let mut requested: Option<Action> = None;
 
+        let running = self.app_state["proxy"]["running"]
+            .as_bool()
+            .unwrap_or(false);
+        let listen = self.app_state["proxy"]["listen"]
+            .as_str()
+            .unwrap_or("—")
+            .to_string();
+        // Rail de navigation à gauche : icône, libellé en micro-capitales, accent sur le
+        // bord gauche du panneau actif.
+        egui::SidePanel::left("rail")
+            .exact_width(62.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme.raised))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for panel in [Panel::Traffic, Panel::Replay, Panel::Settings] {
+                    let on = self.panel == panel;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(62.0, 58.0), egui::Sense::click());
+                    if on {
+                        ui.painter().rect_filled(rect, 0.0, theme.bg);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.left_top(),
+                                egui::vec2(2.0, rect.height()),
+                            ),
+                            0.0,
+                            theme.accent,
+                        );
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, theme.hover);
+                    }
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    ui.painter().line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        egui::Stroke::new(1.0, theme.stroke),
+                    );
+                    let glyph = panel.glyph();
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.top() + 22.0),
+                        egui::Align2::CENTER_CENTER,
+                        glyph,
+                        egui::FontId::new(15.0, egui::FontFamily::Proportional),
+                        if on { theme.text } else { theme.text_muted },
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.bottom() - 15.0),
+                        egui::Align2::CENTER_CENTER,
+                        panel.label().to_uppercase(),
+                        egui::FontId::new(8.5, egui::FontFamily::Monospace),
+                        if on { theme.text } else { theme.text_muted },
+                    );
+                    if response.clicked() && !on {
+                        self.panel = panel;
+                        requested = Some(Action::SetPanel(panel.id().to_string()));
+                    }
+                }
+            });
+        // Barre de titre : nom, état de capture, puis proxy et compteurs à droite.
         egui::TopBottomPanel::top("bar")
             .frame(
                 egui::Frame::new()
                     .fill(theme.titlebar)
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("scorPROXY").strong());
-                    for panel in [Panel::Traffic, Panel::Replay, Panel::Settings] {
-                        if ui
-                            .selectable_label(self.panel == panel, panel.label())
-                            .clicked()
-                        {
-                            self.panel = panel;
-                            requested = Some(Action::SetPanel(panel.id().to_string()));
-                        }
-                    }
+                ui.set_height(40.0);
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("scorPROXY")
+                            .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                            .strong()
+                            .color(theme.text)
+                            .extra_letter_spacing(0.6),
+                    );
+                    theme::hairline(ui, theme.stroke);
+                    theme::led(ui, if running { theme.ok } else { theme.text_faint });
+                    ui.label(theme.label(if running {
+                        "capture active"
+                    } else {
+                        "capture arrêtée"
+                    }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = self.app_state["proxy"]["running"]
-                            .as_bool()
-                            .unwrap_or(false);
-                        let label = if running {
-                            "Arrêter le proxy"
-                        } else {
-                            "Démarrer le proxy"
-                        };
-                        if ui.button(label).clicked() {
+                        if theme::button(
+                            ui,
+                            if running { "Arrêter" } else { "Démarrer" },
+                            theme::ButtonKind::Ghost,
+                            true,
+                        )
+                        .clicked()
+                        {
                             requested = Some(if running {
                                 Action::StopProxy
                             } else {
                                 Action::StartProxy
                             });
                         }
-                        ui.label(
-                            RichText::new(if running {
-                                "proxy à l'écoute"
-                            } else {
-                                "proxy arrêté"
-                            })
-                            .small()
-                            .color(if running {
-                                theme.ok
-                            } else {
-                                theme.danger
-                            }),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} flux",
-                                self.app_state["flows"].as_u64().unwrap_or(0)
-                            ))
-                            .small()
-                            .color(theme.text_muted),
-                        );
+                        ui.label(theme.label_weak(if running {
+                            format!("Proxy {listen}")
+                        } else {
+                            format!("Proxy arrêté · {listen}")
+                        }));
+                        theme::led(ui, if running { theme.ok } else { theme.danger });
+                        theme::hairline(ui, theme.stroke);
+                        ui.label(theme.label_weak(format!(
+                            "{} flux",
+                            self.app_state["flows"].as_u64().unwrap_or(0)
+                        )));
                     });
                 });
             });
-
         let mut panel_action = None;
         match self.panel {
             Panel::Traffic => {
                 // Journal en haut (toute la largeur), inspecteur en bas : même disposition
                 // que l'application Tauri.
-                let total = ctx.available_rect().height();
-                let flows = PanelData {
+                // Le panneau lit le journal directement : un flux injecté hors interface
+                // (`demo.seed`, capture arrivée pendant l'arrêt du panneau) s'affiche sans
+                // attendre un événement.
+                let mut flows = PanelData {
                     flows: self.state.journal.summaries(),
                     ..PanelData::default()
                 };
-                egui::TopBottomPanel::bottom("inspector")
-                    .resizable(true)
-                    .default_height(total * 0.45)
-                    .min_height(total * 0.2)
-                    .show(ctx, |ui| {
-                        if let Some(action) = panels::inspector(ui, self.detail.as_ref(), &theme) {
-                            panel_action = Some(action);
-                        }
-                    });
+                let mut hits = Hits::default();
+                let selected = self.selected();
+                let journal = self.state.journal.clone();
+                let mut detail: Option<scorproxy_core::capture::Flow> = None;
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::TopBottomPanel::bottom("inspector")
+                        .resizable(true)
+                        .default_height((ui.available_height() - 5.0) * 0.45)
+                        .min_height(160.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(theme.bg)
+                                .stroke(egui::Stroke::new(1.0, theme.stroke)),
+                        )
+                        .show_inside(ui, |ui| {
+                            if let Some(id) = selected
+                                && let Some(record) = journal.get(id)
+                            {
+                                // Le détail vient du journal, pas d'un instantané : un flux
+                                // cliqué pendant sa réception se complète à l'image suivante.
+                                detail = Some(record.to_flow());
+                            }
+                            if let Some(action) = panels::inspector(
+                                ui,
+                                detail.as_ref(),
+                                &mut self.split_detail,
+                                &theme,
+                            ) {
+                                panel_action = Some(action);
+                            }
+                        });
                     if let Some(action) =
-                        panels::traffic(ui, &flows, &theme, self.selected, &mut self.filter)
+                        panels::traffic(ui, &mut flows, &theme, selected, &mut self.filter)
                     {
                         panel_action = Some(action);
                     }
+                    hits.flows = panels::last_flow_rows();
                 });
+                self.hits = hits;
             }
             Panel::Replay => {
                 let mut data = match self.data.lock() {
@@ -533,23 +804,50 @@ impl eframe::App for App {
                     Err(_) => return,
                 };
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(action) = panels::replay(ui, &mut data, &theme) {
+                    if let Some(action) = panels::replay(
+                        ui,
+                        &mut data,
+                        &mut self.filter,
+                        &mut self.split_replay,
+                        &theme,
+                    ) {
                         panel_action = Some(action);
                     }
                 });
+                drop(data);
+                self.hits = Hits {
+                    tabs: panels::last_tab_rects(),
+                    ..Hits::default()
+                };
             }
             Panel::Settings => {
                 let state = self.app_state.clone();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(action) = panels::settings(ui, &state, &theme) {
+                    if let Some(action) =
+                        panels::settings(ui, &state, &mut self.listen_edit, &theme)
+                    {
                         panel_action = Some(action);
                     }
                 });
+                self.hits = Hits::default();
+            }
+        }
+        // Raccourci ⌘R (Ctrl+R ailleurs) : ouvre la requête dans Replay. Le flux vient de
+        // la sélection, sinon du plus récent. Ignoré pendant une saisie, sans quoi il
+        // volerait la frappe d'un champ.
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R))
+        {
+            let flow = self
+                .selected()
+                .or_else(|| self.state.journal.summaries().last().map(|flow| flow.id));
+            if let Some(id) = flow {
+                requested = Some(Action::OpenReplay(id));
             }
         }
         if let Some(action) = panel_action {
             match &action {
-                Action::SelectFlow(id) => self.selected = Some(*id),
+                Action::SelectFlow(id) => self.select(Some(*id)),
                 Action::SendReplay(id) => {
                     // Le brouillon édité est relu au moment de l'envoi.
                     let request = self
