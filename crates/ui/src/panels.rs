@@ -738,17 +738,14 @@ pub fn replay(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 pane_head(ui, theme, "Requête", None, None);
-                if *mode == ViewMode::Raw {
-                    let lines = fmt::draft_lines(&tab.request, theme);
-                    numbered_lines(ui, "replay-edit-raw", &lines, theme);
-                } else {
-                    crate::editor::MessageEditor {
-                        text: &mut tab.request,
-                        salt: "replay-edit",
-                        rows: 20,
-                    }
-                    .show(ui, theme);
-                }
+                // Le brouillon est un message comme un autre : la coloration suit le mode
+                // choisi, et l'édition se fait dans le volet (texte plein au focus).
+                let lines = match *mode {
+                    ViewMode::Pretty => fmt::draft_lines(&tab.request, theme),
+                    ViewMode::Fancy => fmt::draft_lines_fancy(&tab.request, theme),
+                    ViewMode::Raw => fmt::draft_lines_raw(&tab.request, theme),
+                };
+                numbered_lines(ui, "replay-request", &lines, theme);
             },
         );
         crate::split::vertical(ui, split, theme, bounds);
@@ -834,62 +831,60 @@ pub fn pane_head(ui: &mut Ui, theme: &Theme, title: &str, status: Option<u16>, m
     hairline_color(ui, theme.stroke);
 }
 
-/// Message numéroté : gouttière de numéros (copie au survol), texte monospace, défilement.
+/// Message numéroté : gouttière, texte coloré, défilement. Le fond de survol et le clic de
+/// copie sont calculés sur la rangée sous le pointeur (`fmt::LINE_HEIGHT`).
 pub fn numbered_lines(ui: &mut Ui, salt: &str, lines: &[fmt::Line], theme: &Theme) {
     egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for line in lines {
-                // Une ligne de message : gouttière de numéros puis texte, sans espacement
-                // vertical entre les lignes (un interligne de texte suffit).
-                let galley = ui.painter().layout_job(line.job.clone());
-                let height = galley.size().y;
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width().max(galley.size().x + 48.0), height),
-                    egui::Sense::click(),
-                );
-                if response.hovered() {
-                    ui.painter().rect_filled(rect, 0.0, theme.hover);
-                }
-                let gutter = egui::Rect::from_min_size(rect.min, egui::vec2(40.0, height));
-                let number = ui.painter().layout_no_wrap(
-                    line.number.to_string(),
-                    egui::FontId::new(9.5, egui::FontFamily::Monospace),
-                    theme.text_faint,
-                );
-                ui.painter().galley(
-                    egui::pos2(
-                        gutter.right() - 8.0 - number.size().x,
-                        rect.top() + (height - number.size().y) / 2.0,
+            // Une ligne par numéro, hauteur fixe : la galley peut s'étendre à droite (pas de
+            // repli), elle ne change pas la hauteur de la rangée.
+            let rows = lines.len();
+            let content = lines
+                .iter()
+                .map(|line| line.job.text.len())
+                .max()
+                .unwrap_or(0);
+            let width = (ui.available_width()).max((content as f32) * 7.2 + 48.0);
+            let top = ui.cursor().min;
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(width, rows as f32 * fmt::LINE_HEIGHT),
+                egui::Sense::click(),
+            );
+            let row = response
+                .hover_pos()
+                .map(|pos| ((pos.y - top.y) / fmt::LINE_HEIGHT).floor());
+            if let Some(row) = row
+                && row >= 0.0
+                && (row as usize) < rows
+            {
+                let y = top.y + row * fmt::LINE_HEIGHT;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left(), y),
+                        egui::vec2(rect.width(), fmt::LINE_HEIGHT),
                     ),
-                    number,
-                    theme.text_faint,
+                    0.0,
+                    theme.hover,
                 );
-                let text_at = rect.min + egui::vec2(48.0, 0.0);
-                ui.painter().galley(text_at, galley, theme.text);
-                // Ligne fautive : fond rouge pâle et explication dans la gouttière.
-                if let Some(lint) = &line.lint {
-                    ui.painter()
-                        .rect_filled(rect, 0.0, theme.danger.gamma_multiply(0.12));
-                    let marker = ui.painter().layout_no_wrap(
-                        "●".to_string(),
-                        egui::FontId::new(9.0, egui::FontFamily::Proportional),
-                        theme.danger,
-                    );
-                    ui.painter().galley(
-                        egui::pos2(
-                            gutter.left() + 2.0,
-                            rect.top() + (height - marker.size().y) / 2.0,
-                        ),
-                        marker,
-                        theme.danger,
-                    );
-                    response.clone().on_hover_text(lint);
-                }
-                if response.clicked() && !line.text.is_empty() {
+            }
+            fmt::paint_lines(ui, top, 40.0, lines, theme);
+            if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let at = ((pos.y - top.y) / fmt::LINE_HEIGHT).floor();
+                if at >= 0.0
+                    && let Some(line) = lines.get(at as usize)
+                    && !line.text.is_empty()
+                {
                     ui.ctx().copy_text(line.text.clone());
                 }
+            }
+            if let Some(pos) = response.hover_pos()
+                && let Some(lint) = fmt::lint_at(lines, pos, top.y)
+            {
+                response.clone().on_hover_text(lint.to_string());
             }
         });
 }

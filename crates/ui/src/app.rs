@@ -185,21 +185,20 @@ impl App {
         }
     }
 
-    /// Exécute une action de l'interface hors du fil de rendu et attend le résultat : c'est
-    /// le point d'entrée des démonstrations, qui doivent voir l'état à chaque pas.
+    /// Exécute une action de l'interface et applique son résultat dans la même image : point
+    /// d'entrée des démonstrations, qui doivent voir l'état à chaque pas. Une seule commande
+    /// par action, la même que le canal de contrôle.
     pub fn act_for_demo(&mut self, action: Action) {
         let state = self.state.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
-        if let Ok(runtime) = runtime {
-            let result = self
-                .planned(&action)
-                .map_or(Ok(Value::Null), |(command, params)| {
-                    runtime.block_on(execute(&state, command, &params))
-                });
-            self.settle(action, result);
-        }
+        let Ok(runtime) = runtime else { return };
+        let result = match self.planned(&action) {
+            Some((command, params)) => runtime.block_on(execute(&state, command, &params)),
+            None => Ok(Value::Null),
+        };
+        self.settle(action, result);
     }
 
     /// Commande du registre et paramètres d'une action (hors envoi de rejeu, différé).

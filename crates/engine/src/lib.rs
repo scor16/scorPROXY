@@ -172,7 +172,12 @@ pub async fn execute(state: &Arc<AppState>, id: &str, params: &Value) -> Command
             }
         }
         "demo.seed" => {
-            demo::seed(&state.journal);
+            // Rejouer l'injection sur un journal déjà rempli recréerait les mêmes flux à des
+            // identifiants neufs : un scénario qui vise le flux 1 pourrait tomber sur un
+            // autre. C'est donc une seule fois par session.
+            if state.journal.summaries().is_empty() {
+                demo::seed(&state.journal);
+            }
             Ok(json!({ "flows": state.journal.len() }))
         }
         "ui.publish" => {

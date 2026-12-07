@@ -4,7 +4,7 @@
 
 use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{Color32, FontFamily, FontId, TextFormat};
+use eframe::egui::{self, Color32, FontFamily, FontId, TextFormat, Ui};
 use scorproxy_core::capture::{StoredMessage, StoredResponse};
 use scorproxy_core::model::BodyKind;
 
@@ -407,6 +407,16 @@ pub fn message_lines_with(
     mode: ViewMode,
     theme: &Theme,
 ) -> Vec<Line> {
+    // Une valeur multi-lignes (entité HTTP repliée) est coupée en entêtes successives : une
+    // ligne affichée, un numéro, comme le ferait un client.
+    let mut flat: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        let mut parts = value.split('\n');
+        flat.push((name.clone(), parts.next().unwrap_or_default().to_string()));
+        for part in parts {
+            flat.push((String::new(), part.to_string()));
+        }
+    }
     let body_text = content.map(|text| match mode {
         ViewMode::Pretty => pretty_body(text, kind),
         ViewMode::Fancy => fancy_body(text, kind),
@@ -414,7 +424,10 @@ pub fn message_lines_with(
     });
     let body_text = body_text.as_deref().filter(|text| !text.is_empty());
     let decor = match (body_text, mode) {
-        (Some(_), ViewMode::Raw) => None,
+        (Some(text), ViewMode::Raw) => {
+            let _ = text;
+            None
+        }
         (Some(text), _) => Some(decorate_body(text, kind, theme)),
         (None, _) => None,
     };
@@ -426,24 +439,24 @@ pub fn message_lines_with(
     let mut job = LayoutJob::default();
     start_line(&mut job, start, theme);
     rows.push((start.to_string(), job, None));
-    let name_width = headers
-        .iter()
-        .map(|(name, _)| name.len())
-        .max()
-        .unwrap_or(0);
-    for (name, value) in headers {
+    let name_width = flat.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    for (name, value) in &flat {
         let mut job = LayoutJob::default();
-        if mode == ViewMode::Fancy {
+        let display = if name.is_empty() {
+            value.clone()
+        } else if mode == ViewMode::Fancy {
             let name = header_case(name);
-            push(&mut job, &name, theme.syn_key);
             let pad = " ".repeat(name_width.saturating_sub(name.len()) + 2);
+            let text = format!("{name}{pad}{value}");
+            push(&mut job, &name, theme.syn_key);
             push(&mut job, &pad, theme.text);
             push(&mut job, value, theme.text);
-            newline(&mut job);
+            text
         } else {
             header_line(&mut job, name, value, theme);
-        }
-        rows.push((format!("{}: {value}", header_case(name)), job, None));
+            format!("{}: {value}", header_case(name))
+        };
+        rows.push((display, job, None));
     }
     let mut empty = LayoutJob::default();
     empty.append(" ", 0.0, format(theme.text));
@@ -497,6 +510,64 @@ pub fn message_lines_with(
         .collect()
 }
 
+/// Peint des lignes numérotées : gouttière, texte, fond de ligne fautive.
+///
+/// Chaque ligne est posée à la main à `y = i × LINE_HEIGHT` : une ligne dont le texte contient
+/// encore un saut (entité HTTP multi-lignes, corps non découpé) ne décale pas les suivantes,
+/// et le rendu coïncide exactement avec le champ de saisie superposé.
+pub fn paint_lines(ui: &Ui, at: egui::Pos2, gutter: f32, lines: &[Line], theme: &Theme) {
+    for (row, line) in lines.iter().enumerate() {
+        let y = at.y + row as f32 * LINE_HEIGHT;
+        let galley = ui.painter().layout_job(line.job.clone());
+        let number = ui.painter().layout_no_wrap(
+            line.number.to_string(),
+            FontId::new(9.5, FontFamily::Monospace),
+            theme.text_faint,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                at.x + gutter - 8.0 - number.size().x,
+                y + (LINE_HEIGHT - number.size().y) / 2.0,
+            ),
+            number,
+            theme.text_faint,
+        );
+        if line.lint.is_some() {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(at.x, y),
+                    egui::vec2(galley.size().x + gutter, LINE_HEIGHT),
+                ),
+                0.0,
+                theme.danger.gamma_multiply(0.12),
+            );
+            let marker = ui.painter().layout_no_wrap(
+                "●".to_string(),
+                FontId::new(9.0, FontFamily::Proportional),
+                theme.danger,
+            );
+            ui.painter().galley(
+                egui::pos2(at.x + 2.0, y + (LINE_HEIGHT - marker.size().y) / 2.0),
+                marker,
+                theme.danger,
+            );
+        }
+        ui.painter()
+            .galley(egui::pos2(at.x + gutter + 8.0, y), galley, theme.text);
+    }
+}
+
+/// Lint de la ligne sous le pointeur (explication de l'erreur JSON).
+pub fn lint_at(lines: &[Line], at: egui::Pos2, top: f32) -> Option<&str> {
+    let row = ((at.y - top) / LINE_HEIGHT).floor();
+    if row < 0.0 {
+        return None;
+    }
+    lines
+        .get(row as usize)
+        .and_then(|line| line.lint.as_deref())
+}
+
 /// Corps Fancy : JSON toujours replié sur deux espaces, un élément par ligne.
 pub fn fancy_body(text: &str, kind: BodyKind) -> String {
     if kind != BodyKind::Json {
@@ -508,8 +579,22 @@ pub fn fancy_body(text: &str, kind: BodyKind) -> String {
         .unwrap_or_else(|| text.to_string())
 }
 
-/// Lignes d'un brouillon de replay (texte éditable), colorées comme un message.
+/// Lignes d'un brouillon de replay (texte éditable) en Pretty.
 pub fn draft_lines(text: &str, theme: &Theme) -> Vec<Line> {
+    draft_lines_in(text, ViewMode::Pretty, theme)
+}
+
+/// Lignes d'un brouillon de replay, entêtes alignés.
+pub fn draft_lines_fancy(text: &str, theme: &Theme) -> Vec<Line> {
+    draft_lines_in(text, ViewMode::Fancy, theme)
+}
+
+/// Lignes d'un brouillon de replay, sans couleur.
+pub fn draft_lines_raw(text: &str, theme: &Theme) -> Vec<Line> {
+    draft_lines_in(text, ViewMode::Raw, theme)
+}
+
+fn draft_lines_in(text: &str, mode: ViewMode, theme: &Theme) -> Vec<Line> {
     let mut lines = text
         .replace("\r\n", "\n")
         .lines()
@@ -538,7 +623,7 @@ pub fn draft_lines(text: &str, theme: &Theme) -> Vec<Line> {
     } else {
         BodyKind::Text
     };
-    message_lines(&start, &headers, Some(&body), kind, theme)
+    message_lines_with(&start, &headers, Some(&body), kind, mode, theme)
 }
 
 fn format(color: Color32) -> TextFormat {

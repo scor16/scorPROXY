@@ -26,6 +26,12 @@ enum Mode {
     Demo {
         control: Option<std::net::SocketAddr>,
     },
+    /// `--scenario <fichier>` : rejoue des commandes dans la fenêtre vivante, une pause
+    /// entre chaque, puis laisse la fenêtre ouverte. Sert aux captures d'état côté code.
+    Scenario {
+        path: std::path::PathBuf,
+        control: Option<std::net::SocketAddr>,
+    },
 }
 
 fn main() -> eframe::Result<()> {
@@ -36,11 +42,14 @@ fn main() -> eframe::Result<()> {
     let mode = match args.first().map(String::as_str) {
         Some("--demo") => {
             // `--demo --control 127.0.0.1:7981` : parcours visible et canal ouvert.
-            let control = args
-                .windows(2)
-                .find(|pair| pair[0] == "--control")
-                .and_then(|pair| pair[1].parse().ok());
-            Mode::Demo { control }
+            Mode::Demo {
+                control: control_in(&args),
+            }
+        }
+        Some("--scenario") => {
+            let path = args.get(1).map(String::from).unwrap_or_default().into();
+            let control = control_in(&args);
+            Mode::Scenario { path, control }
         }
         Some("--control") => {
             let addr = std::env::args()
@@ -67,6 +76,7 @@ fn main() -> eframe::Result<()> {
     let control = match &mode {
         Mode::WithControl(addr) => Some(*addr),
         Mode::Demo { control } => *control,
+        Mode::Scenario { control, .. } => *control,
         Mode::Window => None,
     };
     if let Some(addr) = control {
@@ -110,9 +120,33 @@ fn main() -> eframe::Result<()> {
             }),
         );
     }
+    if let Mode::Scenario { path, .. } = mode {
+        // Le scénario est lu avant la première image : une ligne par commande, un délai
+        // facultatif (`sleep 800`) entre deux.
+        let steps = std::fs::read_to_string(&path)
+            .map(|text| scorproxy_ui::scenario::parse(&text))
+            .unwrap_or_default();
+        return eframe::run_native(
+            "scorPROXY · scénario",
+            options,
+            Box::new(move |_cc| {
+                Ok(Box::new(scorproxy_ui::scenario::Scenario::new(
+                    scorproxy_ui::App::new(Arc::clone(&state)),
+                    steps,
+                )))
+            }),
+        );
+    }
     eframe::run_native(
         "scorPROXY",
         options,
         Box::new(move |_cc| Ok(Box::new(scorproxy_ui::App::new(Arc::clone(&state))))),
     )
+}
+
+/// Adresse du canal de contrôle passée après `--control`.
+fn control_in(args: &[String]) -> Option<std::net::SocketAddr> {
+    args.windows(2)
+        .find(|pair| pair[0] == "--control")
+        .and_then(|pair| pair[1].parse().ok())
 }

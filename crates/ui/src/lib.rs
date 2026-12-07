@@ -9,6 +9,7 @@ pub mod demo;
 pub mod editor;
 pub mod fmt;
 pub mod panels;
+pub mod scenario;
 pub mod split;
 pub mod theme;
 
