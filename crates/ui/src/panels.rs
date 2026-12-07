@@ -83,9 +83,11 @@ struct Column {
 }
 
 fn flow_columns(width: f32) -> Vec<Column> {
-    // Identifier et hôte partagent la place libre au-delà des colonnes fixes.
-    let fixed: f32 = 20.0 + 62.0 + 56.0 + 68.0 + 76.0 + 76.0 + 16.0;
-    let free = ((width - fixed).max(320.0) - 120.0) / 2.0;
+    // Les colonnes fixes prennent 412 points, marges comprises. Le reste va à l'hôte
+    // (40 %, au moins 150 points pour un nom d'hôte complet) puis au chemin.
+    let fixed: f32 = 46.0 + 62.0 + 56.0 + 68.0 + 76.0 + 76.0 + 24.0;
+    let free = (width - fixed).max(280.0);
+    let host = (free * 0.4).max(150.0);
     vec![
         Column {
             label: "ID",
@@ -94,7 +96,7 @@ fn flow_columns(width: f32) -> Vec<Column> {
         },
         Column {
             label: "Hôte",
-            width: Some(free.max(120.0)),
+            width: Some(host),
             align_right: false,
         },
         Column {
@@ -210,15 +212,19 @@ pub fn traffic(
         .rev()
         .filter(|flow| needle.is_empty() || matches(flow, &needle))
         .collect();
-    let width = ui.available_width();
-    let columns = flow_columns(width);
-    let edges = column_edges(&columns, width);
+    // La table occupe la largeur du panneau : demander la largeur pendant le rendu
+    // intérieur d'une zone défilante fausse les colonnes (egui réserve alors des barres de
+    // défilement, l'hôte perd sa place).
+    let available = ui.available_width();
     FLOW_ROWS.with(|rows| rows.borrow_mut().clear());
 
     egui::ScrollArea::both()
         .id_salt("flow-table")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let width = ui.available_width().max(available);
+            let columns = flow_columns(width);
+            let edges = column_edges(&columns, width);
             // Entête collant : fond de panneau, micro-capitales, trait bas.
             let (header_rect, _) =
                 ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
@@ -782,25 +788,36 @@ pub fn numbered_lines(ui: &mut Ui, salt: &str, lines: &[fmt::Line], theme: &Them
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for line in lines {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_sized(
-                        [40.0, 16.0],
-                        egui::Label::new(
-                            RichText::new(line.number.to_string())
-                                .font(egui::FontId::new(9.0, egui::FontFamily::Monospace))
-                                .color(theme.text_faint),
-                        ),
-                    );
-                    let response = ui.add(
-                        egui::Label::new(line.job.clone())
-                            .selectable(true)
-                            .sense(egui::Sense::click()),
-                    );
-                    if response.clicked() && !line.text.is_empty() {
-                        ui.ctx().copy_text(line.text.clone());
-                    }
-                });
+                // Une ligne de message : gouttière de numéros puis texte, sans espacement
+                // vertical entre les lignes (un interligne de texte suffit).
+                let galley = ui.painter().layout_job(line.job.clone());
+                let height = galley.size().y;
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width().max(galley.size().x + 48.0), height),
+                    egui::Sense::click(),
+                );
+                if response.hovered() {
+                    ui.painter().rect_filled(rect, 0.0, theme.hover);
+                }
+                let gutter = egui::Rect::from_min_size(rect.min, egui::vec2(40.0, height));
+                let number = ui.painter().layout_no_wrap(
+                    line.number.to_string(),
+                    egui::FontId::new(9.5, egui::FontFamily::Monospace),
+                    theme.text_faint,
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        gutter.right() - 8.0 - number.size().x,
+                        rect.top() + (height - number.size().y) / 2.0,
+                    ),
+                    number,
+                    theme.text_faint,
+                );
+                let text_at = rect.min + egui::vec2(48.0, 0.0);
+                ui.painter().galley(text_at, galley, theme.text);
+                if response.clicked() && !line.text.is_empty() {
+                    ui.ctx().copy_text(line.text.clone());
+                }
             }
         });
 }

@@ -115,8 +115,10 @@ pub struct App {
     /// du replay. Publiques pour le parcours de bout en bout (`examples/walk.rs`), qui clique
     /// à une vraie position sans souris.
     pub hits: Hits,
-    /// Proportion de l'inspecteur et du replay (part du volet de gauche), réglée à la
-    /// poignée. Gardée pour la session : c'est une préférence d'affichage, pas un état moteur.
+    /// Proportion du volet de gauche (requête) dans l'inspecteur et dans le replay, réglée à
+    /// la poignée. Gardée pour la session : préférence d'affichage, pas un état moteur. Par
+    /// défaut la réponse garde la place du texte long : 35 % à la requête, 40 % dans le
+    /// replay (dont l'éditeur est plus utile large).
     split_detail: f32,
     split_replay: f32,
     /// Texte du champ d'adresse d'écoute (Réglages), borné à la longueur du champ.
@@ -385,8 +387,8 @@ impl App {
             panel,
             filter: String::new(),
             hits: Hits::default(),
-            split_detail: 0.5,
-            split_replay: 0.5,
+            split_detail: 0.35,
+            split_replay: 0.4,
             listen_edit: listen.clone(),
             listen_shown: listen,
             app_state: Value::Null,

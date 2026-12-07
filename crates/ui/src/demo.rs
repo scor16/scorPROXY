@@ -127,7 +127,12 @@ impl Demo {
         at: Option<Pos2>,
         pressed: Option<bool>,
     ) {
-        let mut input = RawInput::default();
+        // Une démonstration ouvre une vraie fenêtre : la zone d'affichage vient du contexte,
+        // pas d'un rectangle fictif (sinon toute la mise en page déborde à gauche).
+        let mut input = RawInput {
+            screen_rect: Some(ctx.screen_rect()),
+            ..Default::default()
+        };
         if let Some(at) = at {
             input.events.push(Event::PointerMoved(at));
             if let Some(pressed) = pressed {
