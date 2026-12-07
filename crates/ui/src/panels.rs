@@ -752,7 +752,7 @@ pub fn replay(
                     );
                     numbered_lines(ui, "replay-response", &lines, theme);
                 } else {
-                    centered(ui, "⌘↵ pour envoyer", theme);
+                    centered(ui, "Appuyez sur Envoyer pour rejouer la requête", theme);
                 }
             },
         );

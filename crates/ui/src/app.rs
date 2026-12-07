@@ -769,7 +769,7 @@ impl eframe::App for App {
                             .color(theme.text)
                             .extra_letter_spacing(0.6),
                     );
-                    theme::hairline(ui, theme.stroke);
+                    theme::divider(ui, theme.stroke_strong);
                     theme::led(ui, if running { theme.ok } else { theme.text_faint });
                     ui.label(theme.label(if running {
                         "capture active"
@@ -797,7 +797,7 @@ impl eframe::App for App {
                             format!("Proxy arrêté · {listen}")
                         }));
                         theme::led(ui, if running { theme.ok } else { theme.danger });
-                        theme::hairline(ui, theme.stroke);
+                        theme::divider(ui, theme.stroke_strong);
                         ui.label(theme.label_weak(format!(
                             "{} flux",
                             self.app_state["flows"].as_u64().unwrap_or(0)

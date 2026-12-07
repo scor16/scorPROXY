@@ -23,11 +23,16 @@ impl MessageEditor<'_> {
     pub fn show(self, ui: &mut Ui, theme: &Theme) {
         let id = ui.make_persistent_id(self.salt);
         let focused = ui.memory(|memory| memory.has_focus(id));
+        // Le cadre prend toute la hauteur du volet, largeur imposée par l'appelant : sans
+        // cela une zone défilante se dimensionne sur le texte (le cadre rétrécissait à la
+        // largeur de l'entête la plus longue) et le contenu voisin sortait de son volet.
         Frame::new()
             .fill(theme.sunken)
             .stroke(egui::Stroke::new(1.0, theme.stroke))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(ui.available_height());
                 if focused {
                     ui.add(
                         egui::TextEdit::multiline(self.text)

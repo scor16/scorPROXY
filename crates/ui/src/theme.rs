@@ -139,6 +139,18 @@ pub fn hairline(ui: &mut Ui, color: Color32) {
     ui.painter().rect_filled(rect, 0.0, color);
 }
 
+/// Trait vertical de séparation dans une rangée horizontale (barre de titre) : un seul point
+/// de large. `hairline` y consommerait toute la largeur restante.
+pub fn divider(ui: &mut Ui, color: Color32) {
+    let height = (ui.available_height() - 4.0).clamp(8.0, 18.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, height), Sense::hover());
+    ui.painter().vline(
+        rect.center().x.round(),
+        rect.y_range(),
+        egui::Stroke::new(1.0, color),
+    );
+}
+
 /// Trait vertical de 1 px, hauteur de la rangée.
 pub fn vrule(ui: &mut Ui, color: Color32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), Sense::hover());
