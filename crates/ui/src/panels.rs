@@ -58,6 +58,28 @@ pub struct PanelData {
     pub toast: Option<(String, bool)>,
 }
 
+/// Affichage d'un message : replié et coloré (Pretty), aligné (Fancy), ou octet pour octet
+/// sans couleur (Raw).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    Pretty,
+    Fancy,
+    Raw,
+}
+
+impl ViewMode {
+    pub const ALL: [ViewMode; 3] = [ViewMode::Pretty, ViewMode::Fancy, ViewMode::Raw];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Pretty => "PRETTY",
+            ViewMode::Fancy => "TOO PRETTY",
+            ViewMode::Raw => "RAW",
+        }
+    }
+}
+
 /// Action demandée par un panel ; exécutée par l'application hors du rendu.
 pub enum Action {
     SelectFlow(u64),
@@ -488,6 +510,7 @@ pub fn replay(
     data: &mut PanelData,
     filter: &mut String,
     split: &mut f32,
+    mode: &mut ViewMode,
     theme: &Theme,
 ) -> Option<Action> {
     let mut action = None;
@@ -679,6 +702,22 @@ pub fn replay(
                             !tab.busy,
                         )
                         .clicked();
+                        ui.menu_button(
+                            RichText::new(mode.label())
+                                .font(egui::FontId::new(9.5, egui::FontFamily::Monospace))
+                                .color(theme.text_secondary),
+                            |ui| {
+                                for candidate in ViewMode::ALL {
+                                    if ui
+                                        .selectable_label(*mode == candidate, candidate.label())
+                                        .clicked()
+                                    {
+                                        *mode = candidate;
+                                        ui.close();
+                                    }
+                                }
+                            },
+                        );
                     });
                 });
             });
@@ -699,12 +738,17 @@ pub fn replay(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 pane_head(ui, theme, "Requête", None, None);
-                crate::editor::MessageEditor {
-                    text: &mut tab.request,
-                    salt: "replay-edit",
-                    rows: 20,
+                if *mode == ViewMode::Raw {
+                    let lines = fmt::draft_lines(&tab.request, theme);
+                    numbered_lines(ui, "replay-edit-raw", &lines, theme);
+                } else {
+                    crate::editor::MessageEditor {
+                        text: &mut tab.request,
+                        salt: "replay-edit",
+                        rows: 20,
+                    }
+                    .show(ui, theme);
                 }
-                .show(ui, theme);
             },
         );
         crate::split::vertical(ui, split, theme, bounds);
@@ -743,11 +787,20 @@ pub fn replay(
                     let body = scorproxy_core::model::base64_decode(&result.body)
                         .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
                         .unwrap_or_else(|| result.body.clone());
-                    let lines = fmt::message_lines(
+                    let body = match mode {
+                        // Pretty : JSON replié sur deux espaces.
+                        ViewMode::Pretty => Some(fmt::pretty_body(&body, result.kind)),
+                        // Texte brut : octet pour octet, sans reformatage.
+                        ViewMode::Raw => Some(body.clone()),
+                        // Fancy : entêtes alignés, corps replié quelle que soit sa taille.
+                        ViewMode::Fancy => Some(fmt::fancy_body(&body, result.kind)),
+                    };
+                    let lines = fmt::message_lines_with(
                         &start,
                         &result.headers,
-                        Some(&body),
+                        body.as_deref(),
                         result.kind,
+                        *mode,
                         theme,
                     );
                     numbered_lines(ui, "replay-response", &lines, theme);
@@ -815,6 +868,25 @@ pub fn numbered_lines(ui: &mut Ui, salt: &str, lines: &[fmt::Line], theme: &Them
                 );
                 let text_at = rect.min + egui::vec2(48.0, 0.0);
                 ui.painter().galley(text_at, galley, theme.text);
+                // Ligne fautive : fond rouge pâle et explication dans la gouttière.
+                if let Some(lint) = &line.lint {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, theme.danger.gamma_multiply(0.12));
+                    let marker = ui.painter().layout_no_wrap(
+                        "●".to_string(),
+                        egui::FontId::new(9.0, egui::FontFamily::Proportional),
+                        theme.danger,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(
+                            gutter.left() + 2.0,
+                            rect.top() + (height - marker.size().y) / 2.0,
+                        ),
+                        marker,
+                        theme.danger,
+                    );
+                    response.clone().on_hover_text(lint);
+                }
                 if response.clicked() && !line.text.is_empty() {
                     ui.ctx().copy_text(line.text.clone());
                 }

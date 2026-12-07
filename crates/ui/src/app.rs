@@ -115,6 +115,8 @@ pub struct App {
     /// du replay. Publiques pour le parcours de bout en bout (`examples/walk.rs`), qui clique
     /// à une vraie position sans souris.
     pub hits: Hits,
+    /// Affichage des messages de replay : Pretty, Too pretty ou Raw.
+    view_mode: panels::ViewMode,
     /// Proportion du volet de gauche (requête) dans l'inspecteur et dans le replay, réglée à
     /// la poignée. Gardée pour la session : préférence d'affichage, pas un état moteur. Par
     /// défaut la réponse garde la place du texte long : 35 % à la requête, 40 % dans le
@@ -300,7 +302,12 @@ impl App {
     }
 
     /// Restaure les onglets de replay conservés dans les préférences.
-    fn restore_tabs(data: &Arc<Mutex<PanelData>>) {
+    fn restore_tabs(state: &Arc<AppState>, data: &Arc<Mutex<PanelData>>) {
+        // La démonstration et les essais repartent sans les onglets d'une session passée :
+        // un onglet restauré garde son texte mais plus son flux, et ouvre sur un vide.
+        if state.fresh_tabs.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let path = tabs_path();
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return;
@@ -361,7 +368,7 @@ impl App {
     pub fn new(state: Arc<AppState>) -> Self {
         let data = Arc::new(Mutex::new(PanelData::default()));
         subscribe(state.journal.clone(), data.clone());
-        Self::restore_tabs(&data);
+        Self::restore_tabs(&state, &data);
         // Démarrage automatique : ouvrir l'application suffit pour capturer, comme dans
         // l'application Tauri. L'écoute est abandonnée si le port est pris, sans bloquer.
         let auto = state.clone();
@@ -387,6 +394,7 @@ impl App {
             panel,
             filter: String::new(),
             hits: Hits::default(),
+            view_mode: panels::ViewMode::default(),
             split_detail: 0.35,
             split_replay: 0.4,
             listen_edit: listen.clone(),
@@ -869,6 +877,7 @@ impl eframe::App for App {
                         &mut data,
                         &mut self.filter,
                         &mut self.split_replay,
+                        &mut self.view_mode,
                         &theme,
                     ) {
                         panel_action = Some(action);

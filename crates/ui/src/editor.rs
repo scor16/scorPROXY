@@ -121,7 +121,22 @@ fn message_job(text: &str, theme: &Theme) -> LayoutJob {
     } else {
         scorproxy_core::model::BodyKind::Text
     };
-    fmt::body(&mut job, &text, kind, theme);
+    for (at, line) in text.split('\n').enumerate() {
+        let decor = fmt::decorate_body(&text, kind, theme);
+        let line_decor = decor.get(at).cloned().unwrap_or_default();
+        let mut cursor = 0;
+        for (offset, color) in line_decor {
+            let offset = offset.min(line.len());
+            if offset > cursor {
+                fmt::push(&mut job, &line[cursor..offset], color);
+            }
+            cursor = offset.max(cursor);
+        }
+        if cursor < line.len() {
+            fmt::push(&mut job, &line[cursor..], theme.text);
+        }
+        fmt::newline(&mut job);
+    }
     job
 }
 

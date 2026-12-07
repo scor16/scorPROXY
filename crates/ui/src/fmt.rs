@@ -2,11 +2,13 @@
 //! et corps selon le type (JSON, formulaire, texte). Le corps est rendu fidèlement : les
 //! octets du journal restent la source, la couleur n'est qu'un `LayoutJob`.
 
+use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontFamily, FontId, TextFormat};
 use scorproxy_core::capture::{StoredMessage, StoredResponse};
 use scorproxy_core::model::BodyKind;
 
+use crate::panels::ViewMode;
 use crate::theme::Theme;
 
 /// Casse canonique d'un nom d'entête (`host` → `Host`, `sec-ch-ua` → `Sec-CH-UA`).
@@ -77,14 +79,25 @@ pub fn push(job: &mut LayoutJob, text: &str, color: Color32) {
         TextFormat {
             font_id: mono(12.0),
             color,
+            line_height: Some(LINE_HEIGHT),
             ..Default::default()
         },
     );
 }
 
+/// Hauteur d'une ligne de message : le texte seul, pas l'interligne d'élément egui.
+pub const LINE_HEIGHT: f32 = 17.0;
+
 /// Termine la ligne courante.
 pub fn newline(job: &mut LayoutJob) {
-    job.append("\n", 0.0, TextFormat::default());
+    job.append(
+        "\n",
+        0.0,
+        TextFormat {
+            line_height: Some(LINE_HEIGHT),
+            ..Default::default()
+        },
+    );
 }
 
 /// Une ligne d'entête (`Nom: valeur`), nom en couleur de clé.
@@ -115,110 +128,145 @@ pub fn start_line(job: &mut LayoutJob, line: &str, theme: &Theme) {
     newline(job);
 }
 
-/// Corps : JSON coloré, formulaire `clé=valeur`, texte simple ; corps vide ignoré.
-pub fn body(job: &mut LayoutJob, text: &str, kind: BodyKind, theme: &Theme) {
-    match kind {
-        BodyKind::Json => json(job, text, theme),
-        BodyKind::Form => form(job, text, theme),
-        _ => push(job, text, theme.text),
+/// Décorations d'une ligne, prêtes pour `LayoutJob::sections` : texte, position de début
+/// en octets et couleur.
+pub type Decor = Vec<(usize, Color32)>;
+
+/// Grammaires chargées une fois (JSON, Diff, XML, HTML, CSS, JavaScript).
+fn syntaxes() -> &'static syntect::parsing::SyntaxSet {
+    static SET: std::sync::OnceLock<syntect::parsing::SyntaxSet> = std::sync::OnceLock::new();
+    SET.get_or_init(syntect::parsing::SyntaxSet::load_defaults_newlines)
+}
+
+/// Thème construit sur la palette de l'interface : la coloration garde les teintes de la
+/// coque (clés bleu ciel, chaînes mandarine, nombres vert, mots-clés bleu foncé). Le thème
+/// est monté en structures syntect plutôt qu'en YAML : pas de dépendance de parsing.
+fn textmate_theme() -> &'static syntect::highlighting::Theme {
+    static THEME: std::sync::OnceLock<syntect::highlighting::Theme> = std::sync::OnceLock::new();
+    THEME.get_or_init(|| {
+        use syntect::highlighting::{
+            Color, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
+        };
+        let theme = &crate::theme::DARK;
+        let color = |color: Color32| Color {
+            r: color.r(),
+            g: color.g(),
+            b: color.b(),
+            a: 0xff,
+        };
+        let rule = |scope: &str, tone: Color32| ThemeItem {
+            scope: scope.parse::<ScopeSelectors>().expect("sélecteur de scope"),
+            style: StyleModifier {
+                foreground: Some(color(tone)),
+                ..Default::default()
+            },
+        };
+        Theme {
+            name: Some("scorPROXY".into()),
+            author: None,
+            settings: ThemeSettings {
+                foreground: Some(color(theme.text)),
+                background: Some(color(theme.sunken)),
+                selection: Some(color(theme.selected)),
+                caret: Some(color(theme.text)),
+                ..Default::default()
+            },
+            scopes: vec![
+                rule("string", theme.syn_string),
+                rule("constant", theme.syn_number),
+                rule(
+                    "entity, support.type.property-name, meta.structure.dictionary.key",
+                    theme.syn_key,
+                ),
+                rule("keyword, storage", theme.syn_keyword),
+                rule("comment", theme.text_muted),
+                rule("punctuation", theme.text_secondary),
+                rule("markup.inserted", theme.ok),
+                rule("markup.deleted", theme.danger),
+            ],
+        }
+    })
+}
+
+/// Décore un corps avec le moteur TextMate : la grammaire suit le type du corps. La
+/// coloration suit l'indentation et les échappements, une chaîne JSON `"a\nb"` reste une
+/// chaîne sur une seule ligne. Le texte est passé au moteur en un bloc, puis découpé par
+/// `\n` : surligner ligne par ligne rejouerait l'analyse de l'indentation à chaque ligne.
+pub fn decorate_body(text: &str, kind: BodyKind, theme: &Theme) -> Vec<Decor> {
+    let extension = match kind {
+        BodyKind::Json => "json",
+        BodyKind::Form => return decorate_form(text, theme),
+        _ => return decorate_plain(text, theme),
+    };
+    let Some(syntax) = syntaxes().find_syntax_by_extension(extension) else {
+        return decorate_plain(text, theme);
+    };
+    let mut highlighter = syntect::easy::HighlightLines::new(syntax, textmate_theme());
+    let input = format!("{text}\n");
+    let Ok(ranges) = highlighter.highlight_line(&input, syntaxes()) else {
+        return decorate_plain(text, theme);
+    };
+    // Un segment par ligne ; `column` est la position dans la ligne courante.
+    let mut out = vec![Decor::new()];
+    let mut column = 0;
+    for (style, piece) in ranges {
+        for (index, part) in piece.split('\n').enumerate() {
+            if index > 0 {
+                out.push(Decor::new());
+                column = 0;
+            }
+            if !part.is_empty() {
+                out.last_mut()
+                    .expect("ligne courante")
+                    .push((column, color_of(style.foreground, theme)));
+                column += part.len();
+            }
+        }
+    }
+    out
+}
+
+/// Couleur d'un style syntect, `text` quand le style n'en donne aucune.
+fn color_of(color: syntect::highlighting::Color, theme: &Theme) -> Color32 {
+    match color.a {
+        0 => theme.text,
+        _ => Color32::from_rgb(color.r, color.g, color.b),
     }
 }
 
-/// Un fragment JSON, coloré par type (clé, chaîne, nombre, littéral).
-fn paint_json_line(job: &mut LayoutJob, line: &str, theme: &Theme) {
-    let bytes: Vec<char> = line.chars().collect();
-    let mut index = 0;
-    while index < bytes.len() {
-        let ch = bytes[index];
-        if ch == '"' {
-            let start = index;
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == '\\' {
-                    index += 2;
-                    continue;
+/// Formulaire `clé=valeur&…` : clés en bleu ciel, valeurs en mandarine, séparateurs en gris.
+fn decorate_form(text: &str, theme: &Theme) -> Vec<Decor> {
+    text.split('\n')
+        .map(|line| {
+            let mut decor = Decor::new();
+            let mut at = 0;
+            for (index, pair) in line.split('&').enumerate() {
+                if index > 0 {
+                    decor.push((at, theme.text_secondary));
+                    at += 1;
                 }
-                if bytes[index] == '"' {
-                    break;
+                match pair.split_once('=') {
+                    Some((key, value)) => {
+                        decor.push((at, theme.syn_key));
+                        at += key.len();
+                        decor.push((at, theme.text_secondary));
+                        at += 1;
+                        decor.push((at, theme.syn_string));
+                        at += value.len();
+                    }
+                    None => {
+                        decor.push((at, theme.text));
+                        at += pair.len();
+                    }
                 }
-                index += 1;
             }
-            let end = (index + 1).min(bytes.len());
-            let text: String = bytes[start..end].iter().collect();
-            // Une clé est suivie de « : » (espaces tolérés).
-            let rest: String = bytes[end..].iter().collect();
-            let is_key = rest.trim_start().starts_with(':');
-            push(
-                job,
-                &text,
-                if is_key {
-                    theme.syn_key
-                } else {
-                    theme.syn_string
-                },
-            );
-            index = end;
-            continue;
-        }
-        if (ch == '-' || ch.is_ascii_digit()) && (index == 0 || !bytes[index - 1].is_alphanumeric())
-        {
-            let start = index;
-            index += 1;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_digit()
-                    || matches!(bytes[index], '.' | 'e' | 'E' | '+' | '-'))
-            {
-                index += 1;
-            }
-            let text: String = bytes[start..index].iter().collect();
-            push(job, &text, theme.syn_number);
-            continue;
-        }
-        let rest = &line[index..];
-        let literal = [("true", 4), ("false", 5), ("null", 4)]
-            .into_iter()
-            .find(|(word, _)| {
-                rest.starts_with(word)
-                    && !rest
-                        .chars()
-                        .nth(word.len())
-                        .is_some_and(|c| c.is_alphanumeric())
-            });
-        if let Some((word, length)) = literal {
-            push(job, word, theme.syn_keyword);
-            index += length;
-            continue;
-        }
-        let text: String = ch.to_string();
-        push(job, &text, theme.text_secondary);
-        index += 1;
-    }
+            decor
+        })
+        .collect()
 }
 
-fn json(job: &mut LayoutJob, text: &str, theme: &Theme) {
-    let lines: Vec<&str> = text.split('\n').collect();
-    for (at, line) in lines.iter().enumerate() {
-        paint_json_line(job, line, theme);
-        if at + 1 < lines.len() {
-            newline(job);
-        }
-    }
-}
-
-fn form(job: &mut LayoutJob, text: &str, theme: &Theme) {
-    for pair in text.split('&') {
-        match pair.split_once('=') {
-            Some((key, value)) => {
-                push(job, key, theme.syn_key);
-                push(job, "=", theme.text_secondary);
-                push(job, value, theme.syn_string);
-            }
-            None => push(job, pair, theme.text),
-        }
-        if pair.len() < text.len() {
-            job.append("&", 0.0, TextFormat::default());
-        }
-    }
+fn decorate_plain(text: &str, theme: &Theme) -> Vec<Decor> {
+    text.split('\n').map(|_| vec![(0, theme.text)]).collect()
 }
 
 /// Texte lisible d'un corps stocké (base64 → UTF-8 quand c'est du texte).
@@ -239,7 +287,27 @@ pub fn message_job(start: &str, message: &StoredMessage, theme: &Theme) -> Layou
     }
     job.append("\n", 0.0, TextFormat::default());
     match body_text(message) {
-        Some(text) => body(&mut job, text.trim_end_matches('\n'), message.kind, theme),
+        Some(text) => {
+            let text = pretty_body(text.trim_end_matches('\n'), message.kind);
+            for (at, line) in text.split('\n').enumerate() {
+                let decor = decorate_body(&text, message.kind, theme);
+                let line_decor = decor.get(at).cloned().unwrap_or_default();
+                let mut cursor = 0;
+                for (offset, color) in line_decor.iter().copied() {
+                    let offset = offset.min(line.len());
+                    if offset > cursor {
+                        job.append(&line[cursor..offset], 0.0, format(color));
+                    }
+                    cursor = offset.max(cursor);
+                }
+                if cursor < line.len() {
+                    job.append(&line[cursor..], 0.0, format(theme.text));
+                }
+                newline(&mut job);
+            }
+            job.sections.pop();
+            job.text.pop();
+        }
         None => push(
             &mut job,
             &format!("[{} octets binaires]", message.size),
@@ -303,15 +371,17 @@ pub fn pretty_body(text: &str, kind: BodyKind) -> String {
     }
 }
 
-/// Une ligne prête à afficher : son texte (pour la recherche et la copie) et son rendu.
+/// Une ligne prête à afficher : son texte (pour la recherche et la copie), sa mise en
+/// forme colorée et une éventuelle anomalie de lint.
+#[derive(Clone)]
 pub struct Line {
     pub number: usize,
     pub text: String,
     pub job: LayoutJob,
+    pub lint: Option<String>,
 }
 
-/// Message en lignes numérotées, dans l'ordre d'un message HTTP : ligne de départ (1),
-/// entêtes, ligne vide, corps. Rien ne reste vide en tête.
+/// Message en lignes numérotées (mode Pretty par défaut) : voir `message_lines_with`.
 pub fn message_lines(
     start: &str,
     headers: &[(String, String)],
@@ -319,34 +389,165 @@ pub fn message_lines(
     kind: BodyKind,
     theme: &Theme,
 ) -> Vec<Line> {
-    let mut rows: Vec<(String, LayoutJob)> = Vec::new();
+    message_lines_with(start, headers, content, kind, ViewMode::Pretty, theme)
+}
+
+/// Message en lignes numérotées, dans l'ordre d'un message HTTP : ligne de départ (1),
+/// entêtes, ligne vide, corps. Rien ne reste vide en tête. Le corps est coloré par le
+/// moteur TextMate.
+///
+/// - Pretty : entêtes `Nom: valeur`, corps replié s'il dépasse la largeur de lecture ;
+/// - Fancy : entêtes alignés en colonnes, corps toujours replié ;
+/// - Raw : texte tel qu'au fil, sans couleur.
+pub fn message_lines_with(
+    start: &str,
+    headers: &[(String, String)],
+    content: Option<&str>,
+    kind: BodyKind,
+    mode: ViewMode,
+    theme: &Theme,
+) -> Vec<Line> {
+    let body_text = content.map(|text| match mode {
+        ViewMode::Pretty => pretty_body(text, kind),
+        ViewMode::Fancy => fancy_body(text, kind),
+        ViewMode::Raw => text.to_string(),
+    });
+    let body_text = body_text.as_deref().filter(|text| !text.is_empty());
+    let decor = match (body_text, mode) {
+        (Some(_), ViewMode::Raw) => None,
+        (Some(text), _) => Some(decorate_body(text, kind, theme)),
+        (None, _) => None,
+    };
+    let lint = match (body_text, kind, mode) {
+        (Some(text), BodyKind::Json, mode) if mode != ViewMode::Raw => json_lint(text),
+        _ => Vec::new(),
+    };
+    let mut rows: Vec<(String, LayoutJob, Option<String>)> = Vec::new();
     let mut job = LayoutJob::default();
     start_line(&mut job, start, theme);
-    rows.push((start.to_string(), job));
+    rows.push((start.to_string(), job, None));
+    let name_width = headers
+        .iter()
+        .map(|(name, _)| name.len())
+        .max()
+        .unwrap_or(0);
     for (name, value) in headers {
         let mut job = LayoutJob::default();
-        header_line(&mut job, name, value, theme);
-        rows.push((format!("{}: {value}", header_case(name)), job));
+        if mode == ViewMode::Fancy {
+            let name = header_case(name);
+            push(&mut job, &name, theme.syn_key);
+            let pad = " ".repeat(name_width.saturating_sub(name.len()) + 2);
+            push(&mut job, &pad, theme.text);
+            push(&mut job, value, theme.text);
+            newline(&mut job);
+        } else {
+            header_line(&mut job, name, value, theme);
+        }
+        rows.push((format!("{}: {value}", header_case(name)), job, None));
     }
     let mut empty = LayoutJob::default();
-    empty.append("\n", 0.0, TextFormat::default());
-    rows.push((String::new(), empty));
-    if let Some(text) = content.filter(|text| !text.is_empty()) {
-        for line in pretty_body(text, kind).split('\n') {
-            let mut job = LayoutJob::default();
-            body(&mut job, line, kind, theme);
-            job.append("\n", 0.0, TextFormat::default());
-            rows.push((line.to_string(), job));
+    empty.append(" ", 0.0, format(theme.text));
+    rows.push((String::new(), empty, None));
+    if let Some(text) = body_text {
+        for (at, line) in text.split('\n').enumerate() {
+            let mut job = LayoutJob {
+                wrap: TextWrapping::no_max_width(),
+                ..Default::default()
+            };
+            if mode == ViewMode::Raw {
+                push(&mut job, line, theme.text);
+            } else {
+                let mut decor = decor
+                    .as_ref()
+                    .and_then(|lines| lines.get(at))
+                    .cloned()
+                    .unwrap_or_else(|| vec![(0, theme.text)]);
+                if decor.is_empty() {
+                    decor.push((0, theme.text));
+                }
+                let mut cursor = 0;
+                for (offset, color) in decor {
+                    let offset = offset.min(line.len());
+                    if offset > cursor {
+                        job.append(&line[cursor..offset], 0.0, format(color));
+                    }
+                    cursor = offset.max(cursor);
+                }
+                if cursor < line.len() {
+                    let color = job
+                        .sections
+                        .last()
+                        .map(|section| section.format.color)
+                        .unwrap_or(theme.text);
+                    job.append(&line[cursor..], 0.0, format(color));
+                }
+            }
+            let row_lint = lint.get(at).and_then(|lint| lint.clone());
+            rows.push((line.to_string(), job, row_lint));
         }
     }
     rows.into_iter()
         .enumerate()
-        .map(|(index, (text, job))| Line {
+        .map(|(index, (text, job, lint))| Line {
             number: index + 1,
             text,
             job,
+            lint,
         })
         .collect()
+}
+
+/// Corps Fancy : JSON toujours replié sur deux espaces, un élément par ligne.
+pub fn fancy_body(text: &str, kind: BodyKind) -> String {
+    if kind != BodyKind::Json {
+        return text.to_string();
+    }
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+        .unwrap_or_else(|| text.to_string())
+}
+
+/// Lignes d'un brouillon de replay (texte éditable), colorées comme un message.
+pub fn draft_lines(text: &str, theme: &Theme) -> Vec<Line> {
+    let mut lines = text
+        .replace("\r\n", "\n")
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let start_at = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(0);
+    let start = lines.get(start_at).cloned().unwrap_or_default();
+    let headers_end = lines
+        .iter()
+        .enumerate()
+        .skip(start_at + 1)
+        .find(|(_, line)| line.trim().is_empty())
+        .map(|(at, _)| at)
+        .unwrap_or(lines.len());
+    let headers: Vec<(String, String)> = lines[start_at + 1..headers_end]
+        .iter()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect();
+    let body = lines.drain(headers_end..).collect::<Vec<_>>().join("\n");
+    let kind = if body.trim_start().starts_with('{') || body.trim_start().starts_with('[') {
+        BodyKind::Json
+    } else {
+        BodyKind::Text
+    };
+    message_lines(&start, &headers, Some(&body), kind, theme)
+}
+
+fn format(color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: mono(12.0),
+        color,
+        line_height: Some(LINE_HEIGHT),
+        ..Default::default()
+    }
 }
 
 /// Lignes d'un message stocké (texte lisible, sinon mention des octets binaires).
@@ -359,4 +560,24 @@ pub fn stored_lines(start: &str, message: &StoredMessage, theme: &Theme) -> Vec<
         message.kind,
         theme,
     )
+}
+
+/// Lint d'un corps JSON : une entrée par ligne du corps, l'erreur sur la ligne fautive.
+///
+/// Le corps affiché est déjà relu par `serde_json` quand il est du JSON valide. En cas
+/// d'erreur, la ligne est pointée et la ligne fautive surlignée : c'est la ligne en trop,
+/// la virgule oubliée ou la valeur non échappée, avant de rejouer la requête.
+pub fn json_lint(text: &str) -> Vec<Option<String>> {
+    let mut lint: Vec<Option<String>> = vec![None; text.split('\n').count()];
+    if let Err(error) = serde_json::from_str::<serde_json::Value>(text) {
+        // serde_json compte les lignes à partir de zéro (`line == 1` : première ligne).
+        let line = error
+            .line()
+            .saturating_sub(1)
+            .min(lint.len().saturating_sub(1));
+        if let Some(slot) = lint.get_mut(line) {
+            *slot = Some(format!("JSON invalide : {}", error));
+        }
+    }
+    lint
 }

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use scorproxy_core::capture::Journal;
@@ -30,6 +31,9 @@ pub struct AppState {
     pub panel: Mutex<String>,
     /// Dernier onglet de rejeu demandé par `replay.draft` : l'interface l'ouvre au réveil.
     pub active_replay: Mutex<Option<u64>>,
+    /// Démarrage à neuf : l'interface ne restaure pas les onglets de replay d'une session
+    /// passée (démonstration, essais).
+    pub fresh_tabs: AtomicBool,
     /// Flux sélectionné (`ui.select`) : la sélection appartient au moteur, le clic dans la
     /// fenêtre et le canal écrivent le même champ.
     pub selection: Mutex<Option<u64>>,
@@ -55,11 +59,18 @@ impl AppState {
             echo: Mutex::new(None),
             panel: Mutex::new("traffic".into()),
             active_replay: Mutex::new(None),
+            fresh_tabs: AtomicBool::new(false),
             selection: Mutex::new(None),
             view: Mutex::new(Value::Null),
             view_log: Mutex::new(Vec::new()),
             wake: Mutex::new(None),
         })
+    }
+
+    /// Marque la session comme neuve avant la construction de l'interface.
+    pub fn start_fresh(self: &Arc<Self>) {
+        self.fresh_tabs
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Abonne l'interface au réveil de rendu (une interface à la fois).

@@ -89,7 +89,8 @@ fn main() -> eframe::Result<()> {
     }
     if matches!(mode, Mode::Demo { .. }) {
         // Flux de démonstration avant la première image : le parcours part d'un journal
-        // rempli, comme après une session de capture.
+        // rempli, comme après une session de capture, et sans onglets d'une session passée.
+        state.start_fresh();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
