@@ -79,7 +79,10 @@ impl Scenario {
         match self.steps[self.next].clone() {
             Step::Sleep(duration) => self.due = Instant::now() + duration,
             Step::Run(id, params) => {
-                if let Some(action) = action_of(&id, &params) {
+                if id == "replay.send" {
+                    // Envoi du brouillon de l'onglet actif, avec attente de la réponse.
+                    self.app.send_active();
+                } else if let Some(action) = action_of(&id, &params) {
                     self.app.act_for_demo(action);
                 }
                 self.due = Instant::now() + Duration::from_millis(800);
@@ -93,7 +96,7 @@ impl Scenario {
 fn action_of(id: &str, params: &serde_json::Value) -> Option<Action> {
     Some(match id {
         "replay.draft" => Action::OpenReplay(params.get("id")?.as_u64()?),
-        "replay.send" => Action::SendReplay(0),
+        "replay.send" => return None,
         "ui.select" => Action::SelectFlow(params.get("id")?.as_u64()?),
         "ui.panel" => Action::SetPanel(params.get("panel")?.as_str()?.to_string()),
         // Les autres commandes n'ont pas d'état de fenêtre à montrer : le journal et le

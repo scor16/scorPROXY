@@ -185,6 +185,23 @@ impl App {
         }
     }
 
+    /// Envoie le brouillon de l'onglet actif et attend la réponse (démonstration).
+    pub fn send_active(&mut self) {
+        let tab = self.data.lock().ok().and_then(|data| {
+            data.tabs
+                .iter()
+                .find(|tab| Some(tab.flow_id) == data.active_tab)
+                .map(|tab| tab.flow_id)
+        });
+        let Some(id) = tab else { return };
+        if let Ok(mut data) = self.data.lock()
+            && let Some(tab) = data.tabs.iter_mut().find(|tab| tab.flow_id == id)
+        {
+            tab.busy = true;
+        }
+        self.act_for_demo(Action::SendReplay(id));
+    }
+
     /// Exécute une action de l'interface et applique son résultat dans la même image : point
     /// d'entrée des démonstrations, qui doivent voir l'état à chaque pas. Une seule commande
     /// par action, la même que le canal de contrôle.
@@ -216,7 +233,20 @@ impl App {
                 ("replay.draft", serde_json::json!({ "id": id }))
             }
             Action::CloseTab(_) => return None,
-            Action::SendReplay(_) => return None,
+            Action::SendReplay(id) => {
+                // Brouillon de l'onglet, lu sous le verrou puis libéré avant de rendre le
+                // plan : le tuple ne peut pas retenir l'emprunt.
+                let text = self.data.lock().ok().and_then(|data| {
+                    data.tabs
+                        .iter()
+                        .find(|tab| tab.flow_id == *id)
+                        .map(|tab| tab.request.clone())
+                })?;
+                match panels::parse_request(&text) {
+                    Ok(request) => ("replay.send", panels::replay_params(&request)),
+                    Err(_) => return None,
+                }
+            }
         })
     }
 
@@ -503,11 +533,16 @@ impl App {
                 }
             }
             (Action::SendReplay(id), Err(error)) => {
-                if let Ok(mut data) = self.data.lock()
-                    && let Some(tab) = data.tabs.iter_mut().find(|tab| tab.flow_id == id)
-                {
-                    tab.error = Some(error);
-                    tab.busy = false;
+                if let Ok(mut data) = self.data.lock() {
+                    match data.tabs.iter_mut().find(|tab| tab.flow_id == id) {
+                        Some(tab) => {
+                            tab.error = Some(error);
+                            tab.busy = false;
+                        }
+                        // Envoi venu d'ailleurs que la fenêtre (canal, scénario) : l'erreur
+                        // s'affiche dans le panneau plutôt que de disparaître.
+                        None => data.toast = Some((error, true)),
+                    }
                 }
             }
             (Action::CloseTab(id), _) => {

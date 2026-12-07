@@ -739,13 +739,13 @@ pub fn replay(
             |ui| {
                 pane_head(ui, theme, "Requête", None, None);
                 // Le brouillon est un message comme un autre : la coloration suit le mode
-                // choisi, et l'édition se fait dans le volet (texte plein au focus).
-                let lines = match *mode {
-                    ViewMode::Pretty => fmt::draft_lines(&tab.request, theme),
-                    ViewMode::Fancy => fmt::draft_lines_fancy(&tab.request, theme),
-                    ViewMode::Raw => fmt::draft_lines_raw(&tab.request, theme),
-                };
-                numbered_lines(ui, "replay-request", &lines, theme);
+                // choisi, et l'édition se fait dans le même cadre (texte plein au focus).
+                crate::editor::MessageEditor {
+                    text: &mut tab.request,
+                    salt: "replay-edit",
+                    mode: *mode,
+                }
+                .show(ui, theme);
             },
         );
         crate::split::vertical(ui, split, theme, bounds);
