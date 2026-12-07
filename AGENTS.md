@@ -89,6 +89,17 @@ Les positions de clic ne sont pas devinées : elles viennent des rectangles rele
 (`App::hits`), et l'état attendu est lu dans la vue publiée (`ui.inspect`). Si une modification
 casse un pas, le test échoue avant tout commit.
 
+## Voir le parcours
+
+```sh
+SCORPROXY_POSITION=-2165,-1080 cargo run -p scorproxy-ui -- --demo
+```
+
+La fenêtre rejoue l'enchaînement du test, étape par étape, avec un pointeur simulé (la
+vraie souris ne bouge pas) et un bandeau d'étape en bas. `--demo --control 127.0.0.1:7981`
+ouvre aussi le canal pour suivre l'état par `ui.inspect`. `SCORPROXY_TRACE=1` journalise
+chaque étape dans le terminal.
+
 ## Interface
 
 - Panneaux : Traffic (journal + inspecteur), Replay (onglets), Réglages.

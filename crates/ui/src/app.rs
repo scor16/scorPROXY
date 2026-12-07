@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText};
 use scorproxy_core::capture::Journal;
 use scorproxy_core::model::ReplayRequest;
-use scorproxy_engine::{AppState, execute};
+use scorproxy_engine::{AppState, CommandId, execute};
 use serde_json::Value;
 
 use crate::panels::{self, Action, PanelData, ReplayTab};
@@ -80,6 +80,8 @@ pub struct Hits {
     pub flows: Vec<(u64, egui::Rect)>,
     /// Barre d'onglets du replay : identifiant du flux et rectangle.
     pub tabs: Vec<(u64, egui::Rect)>,
+    /// Bouton Replay de l'inspecteur, quand un flux est sélectionné.
+    pub inspector_replay: Option<egui::Rect>,
 }
 
 impl Hits {
@@ -125,6 +127,8 @@ pub struct App {
     app_state: Value,
     /// Résultat d'une commande exécutée en arrière-plan (appliqué au tour suivant).
     outcome: Outcome,
+    /// Trace des étapes (`SCORPROXY_TRACE`) : démonstration et diagnostic.
+    trace: bool,
 }
 
 impl App {
@@ -160,7 +164,7 @@ impl App {
             if let Ok(runtime) = runtime
                 && let Ok(result) = runtime.block_on(execute(
                     &state,
-                    "flows.get",
+                    "ui.select",
                     &serde_json::json!({ "id": id }),
                 ))
                 && let Ok(mut outcome) = self.outcome.lock()
@@ -168,6 +172,49 @@ impl App {
                 *outcome = Some((Action::SelectFlow(id), Ok(result)));
             }
         }
+    }
+
+    /// Journalise une étape du parcours quand `SCORPROXY_TRACE` est posé.
+    pub fn trace_step(&self, message: &str) {
+        if self.trace {
+            eprintln!("scorPROXY · {message}");
+        }
+    }
+
+    /// Exécute une action de l'interface hors du fil de rendu et attend le résultat : c'est
+    /// le point d'entrée des démonstrations, qui doivent voir l'état à chaque pas.
+    pub fn act_for_demo(&mut self, action: Action) {
+        let state = self.state.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(runtime) = runtime {
+            let result = self
+                .planned(&action)
+                .map_or(Ok(Value::Null), |(command, params)| {
+                    runtime.block_on(execute(&state, command, &params))
+                });
+            self.settle(action, result);
+        }
+    }
+
+    /// Commande du registre et paramètres d'une action (hors envoi de rejeu, différé).
+    fn planned(&self, action: &Action) -> Option<(CommandId, Value)> {
+        Some(match action {
+            // La sélection passe par `ui.select` : le moteur la garde, la fenêtre la relit.
+            Action::SelectFlow(id) => ("ui.select", serde_json::json!({ "id": id })),
+            Action::DeleteFlow(id) => ("flows.delete", serde_json::json!({ "id": id })),
+            Action::ClearFlows => ("flows.clear", Value::Null),
+            Action::StartProxy => ("proxy.start", Value::Null),
+            Action::StopProxy => ("proxy.stop", Value::Null),
+            Action::SetListen(listen) => ("proxy.listen", serde_json::json!({ "listen": listen })),
+            Action::SetPanel(panel) => ("ui.panel", serde_json::json!({ "panel": panel })),
+            Action::ReplayFlow(id) | Action::OpenReplay(id) => {
+                ("replay.draft", serde_json::json!({ "id": id }))
+            }
+            Action::CloseTab(_) => return None,
+            Action::SendReplay(_) => return None,
+        })
     }
 
     /// Ouvre directement un panneau (captures, tests) et, pour le replay, un onglet sur le
@@ -344,6 +391,7 @@ impl App {
             listen_shown: listen,
             app_state: Value::Null,
             outcome: Arc::new(Mutex::new(None)),
+            trace: std::env::var_os("SCORPROXY_TRACE").is_some(),
         }
     }
 
@@ -366,40 +414,25 @@ impl App {
     fn dispatch(&self, action: Action, ctx: &egui::Context) {
         let state = self.state.clone();
         let outcome = self.outcome.clone();
+        // La commande est décidée ici, dans le fil de rendu : elle ne lit que l'action.
+        let plan = self.planned(&action);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build();
             let Ok(runtime) = runtime else { return };
-            let (command, params, again) = match &action {
-                Action::SelectFlow(id) => ("flows.get", serde_json::json!({ "id": id }), None),
-                Action::DeleteFlow(id) => ("flows.delete", serde_json::json!({ "id": id }), None),
-                Action::ClearFlows => ("flows.clear", Value::Null, None),
-                Action::StartProxy => ("proxy.start", Value::Null, None),
-                Action::StopProxy => ("proxy.stop", Value::Null, None),
-                Action::SetPanel(panel) => {
-                    ("ui.panel", serde_json::json!({ "panel": panel }), None)
-                }
-                Action::SetListen(listen) => (
-                    "proxy.listen",
-                    serde_json::json!({ "listen": listen }),
-                    None,
-                ),
-                // Traité dans `update` avant l'envoi : jamais dispatché tel quel.
-                Action::ReplayFlow(id) => {
-                    ("replay.draft", serde_json::json!({ "id": id }), Some(*id))
-                }
-                Action::OpenReplay(id) => ("replay.draft", serde_json::json!({ "id": id }), None),
-                Action::SendReplay(id) => ("replay.send", Value::Null, Some(*id)),
-                Action::CloseTab(_) => ("app.state", Value::Null, None),
+            let (command, params) = match plan {
+                Some(plan) => plan,
+                // Envoi de rejeu : l'application relit le brouillon puis appelle
+                // `replay.send` elle-même (voir `update`).
+                None => ("app.state", Value::Null),
             };
             let result = if matches!(action, Action::SendReplay(_)) {
                 Ok(Value::Null)
             } else {
                 runtime.block_on(execute(&state, command, &params))
             };
-            let _ = again;
             if let Ok(mut slot) = outcome.lock() {
                 *slot = Some((action, result));
             }
@@ -812,6 +845,7 @@ impl eframe::App for App {
                             ) {
                                 panel_action = Some(action);
                             }
+                            self.hits.inspector_replay = panels::last_inspector_replay();
                         });
                     if let Some(action) =
                         panels::traffic(ui, &mut flows, &theme, selected, &mut self.filter)
@@ -855,6 +889,21 @@ impl eframe::App for App {
                 });
                 self.hits = Hits::default();
             }
+        }
+        // Démonstration : le repère du pointeur simulé est dessiné à la position envoyée
+        // avec les événements, qui ne passe pas par le pointeur système.
+        if let Some(position) = ctx.input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerMoved(position) => Some(*position),
+                _ => None,
+            })
+        }) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("pointer-marker"),
+            ));
+            painter.circle_filled(position, 5.0, theme.accent);
+            painter.circle_stroke(position, 8.0, egui::Stroke::new(1.0, theme.text_secondary));
         }
         // Raccourci ⌘R (Ctrl+R ailleurs) : ouvre la requête dans Replay. Le flux vient de
         // la sélection, sinon du plus récent. Ignoré pendant une saisie, sans quoi il

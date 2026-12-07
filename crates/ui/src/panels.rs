@@ -151,6 +151,14 @@ thread_local! {
     /// Onglets de replay de la dernière image (identifiant, rectangle).
     static TAB_RECTS: std::cell::RefCell<Vec<(u64, egui::Rect)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Bouton Replay de l'inspecteur à la dernière image.
+    static INSPECTOR_REPLAY: std::cell::Cell<Option<egui::Rect>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Bouton Replay de l'inspecteur dessiné à la dernière image.
+pub fn last_inspector_replay() -> Option<egui::Rect> {
+    INSPECTOR_REPLAY.with(|rect| rect.get())
 }
 
 /// Rangées du journal dessinées à la dernière image.
@@ -389,6 +397,7 @@ pub fn inspector(
         return None;
     };
     let mut action = None;
+    INSPECTOR_REPLAY.with(|rect| rect.set(None));
     egui::Frame::new()
         .fill(theme.raised)
         .inner_margin(egui::Margin::symmetric(12, 5))
@@ -411,7 +420,9 @@ pub fn inspector(
                         .color(theme.text_secondary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Replay  ⌘R", theme::ButtonKind::Small, true).clicked() {
+                    let button = theme::button(ui, "Replay  ⌘R", theme::ButtonKind::Small, true);
+                    INSPECTOR_REPLAY.with(|rect| rect.set(Some(button.rect)));
+                    if button.clicked() {
                         action = Some(Action::OpenReplay(flow.summary.id));
                     }
                     ui.label(theme.label_weak(format!(
