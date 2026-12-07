@@ -1,12 +1,12 @@
-//! Le rendu et l'édition passent par le même chemin : chaque ligne du message est peinte par
-//! le moteur TextMate (voir `fmt`). Le champ de saisie est superposé aux lignes exactement
-//! (même origine, même interligne, même police), transparent au repos et plein pendant la
-//! frappe.
+//! Éditeur d'un message HTTP : au repos, le texte est peint par le moteur TextMate (lignes
+//! numérotées, une ligne par numéro) ; au clic, le champ egui prend la place pour la saisie,
+//! dans le même cadre.
 //!
-//! Afficher et éditer dans deux mises en forme différentes était la source des écarts : une
-//! ligne affichée dans une galley n'est jamais à la position attendue par un champ texte.
+//! Une seule mise en forme à la fois. Superposer un champ transparent sur des lignes peintes
+//! supposait que les deux calculent la même position caractère par caractère : en pratique
+//! les deux se chevauchaient dès qu'un texte défilait.
 
-use eframe::egui::{self, Color32, Frame, Margin, Ui};
+use eframe::egui::{self, Frame, Margin, Ui};
 
 use crate::fmt;
 use crate::panels::ViewMode;
@@ -25,10 +25,14 @@ const MARGIN: f32 = 8.0;
 const GUTTER: f32 = 40.0;
 
 impl MessageEditor<'_> {
-    /// Affiche le message et le champ de saisie superposés.
+    /// Affiche le message coloré et, au clic, laisse éditer le texte dans le même cadre.
+    ///
+    /// Le texte au repos est peint par `fmt::paint_lines` (une ligne par numéro). En saisie,
+    /// le champ egui prend la place : deux mises en forme, mais une seule à la fois, donc
+    /// aucun chevauchement possible.
     pub fn show(self, ui: &mut Ui, theme: &Theme) {
         let id = ui.make_persistent_id(self.salt);
-        let focused = ui.memory(|memory| memory.has_focus(id));
+        let mut focused = ui.memory(|memory| memory.has_focus(id));
         Frame::new()
             .fill(theme.sunken)
             .stroke(egui::Stroke::new(1.0, theme.stroke))
@@ -36,51 +40,57 @@ impl MessageEditor<'_> {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
-                let lines = match self.mode {
-                    ViewMode::Pretty => fmt::draft_lines(self.text, theme),
-                    ViewMode::Fancy => fmt::draft_lines_fancy(self.text, theme),
-                    ViewMode::Raw => fmt::draft_lines_raw(self.text, theme),
-                };
-                let origin = ui.cursor().min;
-                let width = ui.available_width();
-                // Hauteur fixée par les lignes : le champ prend exactement la même place.
+                // Rangée de sortie pour le pointeur au survol des lignes : la galley déborde
+                // à droite sans décaler la peinture.
+                let height = (ui.available_height() - 8.0).max(60.0);
                 let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(width, lines.len() as f32 * fmt::LINE_HEIGHT + 4.0),
+                    egui::vec2(ui.available_width(), height),
                     egui::Sense::click(),
                 );
-                fmt::paint_lines(ui, rect.min, GUTTER, &lines, theme);
-                if response.clicked() && !focused {
-                    ui.memory_mut(|memory| memory.request_focus(id));
-                }
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                }
-                // Le champ couvre le texte au-dessus des lignes peintes : transparent au
-                // repos (les couleurs et la gouttière restent visibles), plein en saisie.
-                let text_width = (width - GUTTER - 8.0).max(40.0);
-                let mut overlay = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            origin + egui::vec2(GUTTER + 8.0, 0.0),
-                            egui::vec2(text_width, rect.height()),
-                        ))
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                let text_color = if focused {
-                    theme.text
-                } else {
-                    Color32::TRANSPARENT
-                };
-                overlay.add_sized(
-                    egui::vec2(text_width, rect.height()),
-                    egui::TextEdit::multiline(self.text)
+                if focused {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    let output = egui::TextEdit::multiline(self.text)
                         .id(id)
                         .font(egui::FontId::new(12.0, egui::FontFamily::Monospace))
-                        .text_color(text_color)
+                        .text_color(theme.text)
                         .frame(false)
                         .desired_width(f32::INFINITY)
-                        .code_editor(),
-                );
+                        .code_editor()
+                        .show(&mut child);
+                    // La perte de focus (clic ailleurs, Échap) rend la vue colorée : on lit
+                    // ce que la mémoire d'egui sait du champ pour cette image.
+                    focused = output.response.has_focus();
+                    if output.response.clicked_elsewhere()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        ui.memory_mut(|memory| memory.surrender_focus(id));
+                        focused = false;
+                    }
+                }
+                if !focused {
+                    let lines = match self.mode {
+                        ViewMode::Pretty => fmt::draft_lines(self.text, theme),
+                        ViewMode::Fancy => fmt::draft_lines_fancy(self.text, theme),
+                        ViewMode::Raw => fmt::draft_lines_raw(self.text, theme),
+                    };
+                    // Défilement : les lignes au-delà du cadre sont coupées, comme le champ
+                    // de saisie qui prend leurs mêmes dimensions.
+                    let visible = ((rect.height() / fmt::LINE_HEIGHT).floor() as usize).max(1);
+                    let shown: Vec<fmt::Line> = lines.into_iter().take(visible).collect();
+                    let mut paint = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    paint.set_clip_rect(rect);
+                    fmt::paint_lines(&paint, rect.min, GUTTER, &shown, theme);
+                    if response.clicked() {
+                        ui.memory_mut(|memory| memory.request_focus(id));
+                    }
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                    }
+                }
             });
     }
 }
