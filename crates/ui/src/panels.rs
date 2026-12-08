@@ -244,7 +244,22 @@ pub fn traffic(
         .id_salt("flow-table")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let width = ui.available_width().max(available);
+            // Largeur acquise au premier passage de l'image. egui calcule une image avec
+            // une largeur nulle, puis la redemande : si la zone est demandée deux fois dans
+            // l'image, une fois vide et une fois pleine, les deux `Ui` gardent leur mémoire de
+            // largeur et la table reste comprimée. On abandonne l'image et on garde la
+            // largeur mesurée.
+            let width = if ui.available_width() > 0.0 {
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::new("flow-table-width"), ui.available_width())
+                });
+                ui.available_width()
+            } else {
+                ui.ctx()
+                    .data(|data| data.get_temp::<f32>(egui::Id::new("flow-table-width")))
+                    .map(|width| width.max(available))
+                    .unwrap_or(available)
+            };
             let columns = flow_columns(width);
             let edges = column_edges(&columns, width);
             // Entête collant : fond de panneau, micro-capitales, trait bas.
@@ -257,15 +272,16 @@ pub fn traffic(
                     egui::FontId::new(9.0, egui::FontFamily::Monospace),
                     theme.text_faint,
                 );
+                let origin = header_rect.left();
                 let x = if column.align_right {
                     let stop = if column.width.is_some() {
-                        start + column.width.unwrap_or(0.0) - 8.0
+                        origin + start + column.width.unwrap_or(0.0) - 8.0
                     } else {
                         header_rect.right() - 8.0
                     };
                     stop - text.size().x
                 } else {
-                    start + 4.0
+                    origin + start + 4.0
                 };
                 ui.painter().galley(
                     egui::pos2(x, header_rect.center().y - text.size().y / 2.0),
@@ -351,14 +367,19 @@ pub fn traffic(
                     cells.into_iter().enumerate().zip(&edges)
                 {
                     let stop = edges[index + 1] - 8.0;
-                    let clip = egui::Rect::from_x_y_ranges(start + 4.0..=stop, rect.y_range());
+                    // Les bords de colonne sont comptés depuis le début de la table, pas depuis
+                    // le bord de l'écran : sans ce décalage, la première colonne disparaît
+                    // sous le rail et le texte se superpose au reste (premier caractère coupé).
+                    let left = rect.left() + start + 4.0;
+                    let right = rect.left() + stop;
+                    let clip = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
                     let painter = ui.painter().with_clip_rect(clip);
                     let color = color.unwrap_or(theme.text);
                     if align_right {
                         let galley = painter.layout_no_wrap(text, font, color);
                         painter.galley(
                             egui::pos2(
-                                stop - galley.size().x,
+                                right - galley.size().x,
                                 rect.center().y - galley.size().y / 2.0,
                             ),
                             galley,
@@ -366,7 +387,7 @@ pub fn traffic(
                         );
                     } else {
                         painter.text(
-                            egui::pos2(start + 4.0, rect.center().y),
+                            egui::pos2(left, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             text,
                             font,
