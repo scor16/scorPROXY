@@ -46,10 +46,7 @@ impl MessageEditor<'_> {
     /// aucun chevauchement possible.
     pub fn show(self, ui: &mut Ui, theme: &Theme) {
         let id = ui.make_persistent_id(self.salt);
-        // Le texte est coloré au repos, et pendant la frappe il n'est plus recouvert par un
-        // champ egui qui afficherait le sien en blanc : le champ existe, reçoit la frappe et
-        // le curseur, mais son texte reste invisible. Un clic dans le cadre le met en focus,
-        // un clic ailleurs le rend.
+        let focused = ui.memory(|memory| memory.has_focus(id));
         Frame::new()
             .fill(theme.sunken)
             .stroke(egui::Stroke::new(1.0, theme.stroke))
@@ -57,14 +54,12 @@ impl MessageEditor<'_> {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
-                // Rangée de sortie pour le pointeur au survol des lignes : la galley déborde
-                // à droite sans décaler la peinture.
                 let height = (ui.available_height() - 8.0).max(60.0);
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), height),
                     egui::Sense::click(),
                 );
-                {
+                if focused {
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(rect)
@@ -73,53 +68,52 @@ impl MessageEditor<'_> {
                     let output = egui::TextEdit::multiline(self.text)
                         .id(id)
                         .font(egui::FontId::new(12.0, egui::FontFamily::Monospace))
-                        .text_color(egui::Color32::TRANSPARENT)
+                        .text_color(theme.text)
                         .frame(false)
                         .desired_width(f32::INFINITY)
                         .code_editor()
                         .show(&mut child);
-                    if output.response.clicked() {
-                        ui.memory_mut(|memory| memory.request_focus(id));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    // Échap ou un clic hors du cadre rendent la vue colorée.
+                    if output.response.clicked_elsewhere()
+                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                    {
                         ui.memory_mut(|memory| memory.surrender_focus(id));
                     }
+                    return;
                 }
-                {
-                    let lines = match self.mode {
-                        ViewMode::Pretty => fmt::draft_lines(self.text, theme),
-                        ViewMode::Fancy => fmt::draft_lines_fancy(self.text, theme),
-                        ViewMode::Raw => fmt::draft_lines_raw(self.text, theme),
-                    };
-                    // Défilement : la molette déplace le texte, les lignes hors cadre sont
-                    // coupées. Une seule position sert à la fois aux lignes peintes et à la
-                    // poignée du champ superposé.
-                    let content = lines.len() as f32 * fmt::LINE_HEIGHT;
-                    let mut offset = scroll_offset(ui, id, content, rect.height());
-                    if response.hovered() {
-                        let wheel = ui.ctx().input(|input| input.raw_scroll_delta.y);
-                        if wheel != 0.0 {
-                            let max = (content - rect.height()).max(0.0);
-                            offset = (offset - wheel).clamp(0.0, max);
-                            ui.ctx()
-                                .data_mut(|data| data.insert_temp(id.with("scroll"), offset));
-                        }
+                let lines = match self.mode {
+                    ViewMode::Pretty => fmt::draft_lines(self.text, theme),
+                    ViewMode::Fancy => fmt::draft_lines_fancy(self.text, theme),
+                    ViewMode::Raw => fmt::draft_lines_raw(self.text, theme),
+                };
+                // Défilement à la molette ; la position est propre au message.
+                let content = lines.len() as f32 * fmt::LINE_HEIGHT;
+                let mut offset = scroll_offset(ui, id, content, rect.height());
+                if response.hovered() {
+                    let wheel = ui.ctx().input(|input| input.raw_scroll_delta.y);
+                    if wheel != 0.0 {
+                        let max = (content - rect.height()).max(0.0);
+                        offset = (offset - wheel).clamp(0.0, max);
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(id.with("scroll"), offset));
                     }
-                    let mut paint = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    paint.set_clip_rect(rect);
-                    fmt::paint_lines(
-                        &paint,
-                        rect.min - egui::vec2(0.0, offset),
-                        GUTTER,
-                        &lines,
-                        theme,
-                    );
-                    if response.clicked() {
-                        ui.memory_mut(|memory| memory.request_focus(id));
-                    }
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                    }
+                }
+                let mut paint = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                paint.set_clip_rect(rect);
+                fmt::paint_lines(
+                    &paint,
+                    rect.min - egui::vec2(0.0, offset),
+                    GUTTER,
+                    &lines,
+                    theme,
+                );
+                if response.clicked() {
+                    // Le clic donne le focus : l'image suivante affiche le champ à la place,
+                    // avec son propre curseur placé sous le pointeur.
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
             });
     }
