@@ -106,9 +106,9 @@ fn action_of(id: &str, params: &serde_json::Value) -> Option<Action> {
 }
 
 impl eframe::App for Scenario {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.step();
-        eframe::App::update(&mut self.app, ctx, frame);
-        ctx.request_repaint_after(Duration::from_millis(50));
+        eframe::App::ui(&mut self.app, root, frame);
+        root.ctx().request_repaint_after(Duration::from_millis(50));
     }
 }

@@ -80,10 +80,13 @@ impl Frame {
         input.time = Some(tick as f64 * 0.05);
         input.predicted_dt = 0.05;
         let app = &mut self.app;
-        let _ = self.ctx.run(input, |ctx| {
-            let mut frame = eframe::Frame::_new_kittest();
-            eframe::App::update(app, ctx, &mut frame);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = self.ctx.run_ui(input, |ui| {
+            eframe::App::ui(app, ui, &mut frame);
         });
+        // Aucun moteur de rendu ici : les textures demandées par la première image doivent
+        // être consommées, sinon egui refuse de les abandonner.
+        output.textures_delta.clear();
     }
 
     /// Clic à une position : appui puis relâchement sur deux images, comme une souris.

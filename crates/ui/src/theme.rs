@@ -108,9 +108,12 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     visuals.window_stroke = Stroke::new(1.0, theme.stroke_strong);
     visuals.window_shadow = egui::epaint::Shadow::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
-    ctx.set_visuals(visuals);
+    // Thème sombre forcé : l'interface ne suit pas la préférence système, sa palette est
+    // sombre par construction.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
 
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     for (at, size) in [
         (TextStyle::Body, 12.5),
         (TextStyle::Button, 10.0),
@@ -129,7 +132,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
     style.spacing.interact_size.y = 20.0;
     style.visuals.striped = false;
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
 /// Trait fin de 1 px sur toute la largeur disponible.

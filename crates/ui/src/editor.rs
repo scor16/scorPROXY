@@ -1,14 +1,15 @@
-//! Éditeur d'un message HTTP : au repos, le texte est peint par le moteur TextMate (lignes
-//! numérotées, une ligne par numéro) ; au clic, le champ egui prend la place pour la saisie,
-//! dans le même cadre.
+//! Éditeur de code des messages HTTP, appuyé sur `egui_code_editor` : un champ egui réel, qui
+//! gère lui-même le curseur, la sélection et le défilement, avec la coloration pendant la
+//! frappe, les numéros de ligne et l'auto-complétion.
 //!
-//! Une seule mise en forme à la fois. Superposer un champ transparent sur des lignes peintes
-//! supposait que les deux calculent la même position caractère par caractère : en pratique
-//! les deux se chevauchaient dès qu'un texte défilait.
+//! Les couleurs viennent du thème de la coque, et la grammaire suit le type du message : HTTP
+//! pour la requête, JSON pour les autres modes.
 
-use eframe::egui::{self, Frame, Margin, Ui};
+use eframe::egui;
 
-use crate::fmt;
+use egui_code_editor::Color32Theme;
+use egui_code_editor::Syntax;
+
 use crate::panels::ViewMode;
 use crate::theme::Theme;
 
@@ -20,101 +21,131 @@ pub struct MessageEditor<'a> {
     pub mode: ViewMode,
 }
 
-/// Défilement vertical de l'éditeur, propre au message : les lignes peintes et la poignée
-/// de défilement le partagent, pour que la partie visible reste celle qu'on voit.
-fn scroll_offset(ui: &mut Ui, id: egui::Id, content: f32, view: f32) -> f32 {
-    let key = id.with("scroll");
-    ui.ctx().data_mut(|data| {
-        let offset = data
-            .get_temp::<f32>(key)
-            .unwrap_or(0.0)
-            .clamp(0.0, (content - view).max(0.0));
-        data.insert_temp(key, offset);
-        offset
+/// Thème de l'éditeur, construit une fois sur la palette de la coque : fond creux, curseur
+/// clair, sélection bleue, entêtes en bleu ciel, valeurs en mandarine.
+fn editor_theme() -> &'static Color32Theme {
+    static THEME: std::sync::OnceLock<Color32Theme> = std::sync::OnceLock::new();
+    THEME.get_or_init(|| {
+        let theme = &crate::theme::DARK;
+        Color32Theme {
+            name: "scorPROXY".into(),
+            dark: true,
+            bg: theme.sunken,
+            cursor: theme.text,
+            selection: theme.accent.gamma_multiply(0.45),
+            comments: theme.text_muted,
+            functions: theme.syn_key,
+            keywords: theme.syn_keyword,
+            literals: theme.syn_number,
+            numerics: theme.syn_number,
+            punctuation: theme.text_secondary,
+            strs: theme.syn_string,
+            types: theme.syn_key,
+            special: theme.warn,
+        }
     })
 }
 
-/// Marge intérieure du cadre et largeur de la gouttière des numéros.
-const MARGIN: f32 = 8.0;
-const GUTTER: f32 = 40.0;
+/// Grammaire d'un message HTTP : méthodes, versions et noms d'entête en couleur.
+fn http_syntax() -> &'static Syntax {
+    static SYNTAX: std::sync::OnceLock<Syntax> = std::sync::OnceLock::new();
+    SYNTAX.get_or_init(|| {
+        Syntax::new("HTTP")
+            .with_case_sensitive(false)
+            .with_comment("#")
+            .with_comment_multiline(["\\u{0}", "\\u{0}"])
+            .with_quotes(['"'])
+            .with_keywords([
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS",
+                "TRACE",
+                "CONNECT",
+                "HTTP/1.0",
+                "HTTP/1.1",
+                "HTTP/2",
+                "Host",
+                "User-Agent",
+                "Accept",
+                "Accept-Encoding",
+                "Accept-Language",
+                "Content-Type",
+                "Content-Length",
+                "Content-Encoding",
+                "Connection",
+                "Cookie",
+                "Set-Cookie",
+                "Authorization",
+                "Cache-Control",
+                "Origin",
+                "Referer",
+                "Server",
+                "Date",
+                "ETag",
+                "Location",
+                "Vary",
+                "Transfer-Encoding",
+                "Upgrade-Insecure-Requests",
+                "Sec-Fetch-Dest",
+                "Sec-Fetch-Mode",
+                "Sec-Fetch-Site",
+                "Sec-Fetch-User",
+            ])
+            .with_types([
+                "Host",
+                "User-Agent",
+                "Accept",
+                "Content-Type",
+                "Content-Length",
+                "Cookie",
+                "Authorization",
+                "Server",
+                "Date",
+            ])
+    })
+}
+
+/// Grammaire d'un corps JSON : littéraux en couleur, chaînes entre guillemets.
+fn json_syntax() -> &'static Syntax {
+    static SYNTAX: std::sync::OnceLock<Syntax> = std::sync::OnceLock::new();
+    SYNTAX.get_or_init(|| {
+        Syntax::new("JSON")
+            .with_case_sensitive(true)
+            .with_comment("//")
+            .with_quotes(['"'])
+            .with_keywords(["true", "false", "null"])
+            .with_types(["true", "false", "null"])
+    })
+}
+
+/// Grammaire selon le mode d'affichage.
+pub fn syntax_for(mode: ViewMode) -> &'static Syntax {
+    match mode {
+        ViewMode::Pretty => http_syntax(),
+        ViewMode::Fancy | ViewMode::Raw => json_syntax(),
+    }
+}
 
 impl MessageEditor<'_> {
-    /// Affiche le message coloré et, au clic, laisse éditer le texte dans le même cadre.
-    ///
-    /// Le texte au repos est peint par `fmt::paint_lines` (une ligne par numéro). En saisie,
-    /// le champ egui prend la place : deux mises en forme, mais une seule à la fois, donc
-    /// aucun chevauchement possible.
-    pub fn show(self, ui: &mut Ui, theme: &Theme) {
-        let id = ui.make_persistent_id(self.salt);
-        let focused = ui.memory(|memory| memory.has_focus(id));
-        Frame::new()
+    /// Affiche l'éditeur dans un cadre de 1 px, avec ses numéros de ligne.
+    pub fn show(self, ui: &mut egui::Ui, theme: &Theme) {
+        let syntax = syntax_for(self.mode);
+        egui::Frame::new()
             .fill(theme.sunken)
             .stroke(egui::Stroke::new(1.0, theme.stroke))
-            .inner_margin(Margin::same(MARGIN as i8))
+            .inner_margin(egui::Margin::symmetric(4, 4))
             .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(ui.available_height());
-                let height = (ui.available_height() - 8.0).max(60.0);
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), height),
-                    egui::Sense::click(),
-                );
-                if focused {
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    let output = egui::TextEdit::multiline(self.text)
-                        .id(id)
-                        .font(egui::FontId::new(12.0, egui::FontFamily::Monospace))
-                        .text_color(theme.text)
-                        .frame(false)
-                        .desired_width(f32::INFINITY)
-                        .code_editor()
-                        .show(&mut child);
-                    // Échap ou un clic hors du cadre rendent la vue colorée.
-                    if output.response.clicked_elsewhere()
-                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                    {
-                        ui.memory_mut(|memory| memory.surrender_focus(id));
-                    }
-                    return;
-                }
-                let lines = match self.mode {
-                    ViewMode::Pretty => fmt::draft_lines(self.text, theme),
-                    ViewMode::Fancy => fmt::draft_lines_fancy(self.text, theme),
-                    ViewMode::Raw => fmt::draft_lines_raw(self.text, theme),
-                };
-                // Défilement à la molette ; la position est propre au message.
-                let content = lines.len() as f32 * fmt::LINE_HEIGHT;
-                let mut offset = scroll_offset(ui, id, content, rect.height());
-                if response.hovered() {
-                    let wheel = ui.ctx().input(|input| input.raw_scroll_delta.y);
-                    if wheel != 0.0 {
-                        let max = (content - rect.height()).max(0.0);
-                        offset = (offset - wheel).clamp(0.0, max);
-                        ui.ctx()
-                            .data_mut(|data| data.insert_temp(id.with("scroll"), offset));
-                    }
-                }
-                let mut paint = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                paint.set_clip_rect(rect);
-                fmt::paint_lines(
-                    &paint,
-                    rect.min - egui::vec2(0.0, offset),
-                    GUTTER,
-                    &lines,
-                    theme,
-                );
-                if response.clicked() {
-                    // Le clic donne le focus : l'image suivante affiche le champ à la place,
-                    // avec son propre curseur placé sous le pointeur.
-                    ui.memory_mut(|memory| memory.request_focus(id));
-                }
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                }
+                let mut editor = egui_code_editor::CodeEditor::default()
+                    .id_source(self.salt)
+                    .with_theme(editor_theme())
+                    .with_fontsize(12.0)
+                    .with_rows(40)
+                    .with_numlines(true);
+                editor.show(ui, self.text, syntax);
             });
     }
 }

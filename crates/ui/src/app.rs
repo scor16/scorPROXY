@@ -42,9 +42,11 @@ impl Panel {
     /// Pictogramme du rail de navigation (glyphes monochromes, sans police d'icônes).
     fn glyph(self) -> &'static str {
         match self {
-            Panel::Traffic => "≋",
-            Panel::Replay => "↻",
-            Panel::Settings => "⚙",
+            // Lettres, pas de symboles : les polices par défaut d'egui n'ont pas les
+            // pictogrammes, et un carré de substitution occupe une ligne entière.
+            Panel::Traffic => "T",
+            Panel::Replay => "R",
+            Panel::Settings => "S",
         }
     }
 
@@ -686,7 +688,9 @@ impl eframe::App for App {
         self.save_tabs();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let ctx = &ctx;
         if let Ok(mut slot) = repaint().lock()
             && slot.is_none()
         {
@@ -725,7 +729,7 @@ impl eframe::App for App {
         let default_listen = self.state.listen_now();
         if default_listen != self.listen_shown {
             self.listen_shown = default_listen.clone();
-            if !ctx.wants_keyboard_input() {
+            if !ctx.egui_wants_keyboard_input() {
                 self.listen_edit = default_listen.clone();
             }
         }
@@ -742,11 +746,11 @@ impl eframe::App for App {
             .to_string();
         // Rail de navigation à gauche : icône, libellé en micro-capitales, accent sur le
         // bord gauche du panneau actif.
-        egui::SidePanel::left("rail")
-            .exact_width(62.0)
+        egui::Panel::left("rail")
+            .exact_size(62.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme.raised))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for panel in [Panel::Traffic, Panel::Replay, Panel::Settings] {
                     let on = self.panel == panel;
@@ -794,13 +798,13 @@ impl eframe::App for App {
                 }
             });
         // Barre de titre : nom, état de capture, puis proxy et compteurs à droite.
-        egui::TopBottomPanel::top("bar")
+        egui::Panel::top("bar")
             .frame(
                 egui::Frame::new()
                     .fill(theme.titlebar)
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.set_height(40.0);
                 ui.horizontal_centered(|ui| {
                     ui.add_space(4.0);
@@ -863,17 +867,17 @@ impl eframe::App for App {
                 let selected = self.selected();
                 let journal = self.state.journal.clone();
                 let mut detail: Option<scorproxy_core::capture::Flow> = None;
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    egui::TopBottomPanel::bottom("inspector")
+                egui::CentralPanel::default().show(root, |ui| {
+                    egui::Panel::bottom("inspector")
                         .resizable(true)
-                        .default_height((ui.available_height() - 5.0) * 0.45)
-                        .min_height(160.0)
+                        .default_size((ui.available_height() - 5.0) * 0.45)
+                        .min_size(160.0)
                         .frame(
                             egui::Frame::new()
                                 .fill(theme.bg)
                                 .stroke(egui::Stroke::new(1.0, theme.stroke)),
                         )
-                        .show_inside(ui, |ui| {
+                        .show(ui, |ui| {
                             if let Some(id) = selected
                                 && let Some(record) = journal.get(id)
                             {
@@ -905,7 +909,7 @@ impl eframe::App for App {
                     Ok(data) => data,
                     Err(_) => return,
                 };
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(root, |ui| {
                     if let Some(action) = panels::replay(
                         ui,
                         &mut data,
@@ -925,7 +929,7 @@ impl eframe::App for App {
             }
             Panel::Settings => {
                 let state = self.app_state.clone();
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(root, |ui| {
                     if let Some(action) =
                         panels::settings(ui, &state, &mut self.listen_edit, &theme)
                     {
@@ -945,7 +949,7 @@ impl eframe::App for App {
         }) {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Tooltip,
-                egui::Id::new("pointer-marker"),
+                egui::Id::unique("pointer-marker"),
             ));
             painter.circle_filled(position, 5.0, theme.accent);
             painter.circle_stroke(position, 8.0, egui::Stroke::new(1.0, theme.text_secondary));
@@ -953,7 +957,7 @@ impl eframe::App for App {
         // Raccourci ⌘R (Ctrl+R ailleurs) : ouvre la requête dans Replay. Le flux vient de
         // la sélection, sinon du plus récent. Ignoré pendant une saisie, sans quoi il
         // volerait la frappe d'un champ.
-        if !ctx.wants_keyboard_input()
+        if !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R))
         {
             let flow = self

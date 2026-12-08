@@ -88,8 +88,10 @@ struct Shot {
 }
 
 impl eframe::App for Shot {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.inner.update(ctx, frame);
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let ctx = &ctx;
+        eframe::App::ui(&mut self.inner, root, frame);
         self.frames += 1;
         if self.frames == 3
             && let Some(id) = SECOND.with(|slot| slot.borrow_mut().take())
@@ -100,31 +102,30 @@ impl eframe::App for Shot {
         // s'endort après la première image.
         ctx.request_repaint();
         // Quelques images : le temps que l'état du moteur, le journal et les onglets
-        // demandés par la capture arrivent.
+        // demandés par la capture arrivent. La capture arrive par un rappel.
         if !self.requested && self.frames > 6 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            let path = self.path.clone();
+            let done = self.done.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |image: std::sync::Arc<egui::ColorImage>| {
+                    let [width, height] = image.size;
+                    let mut bytes = Vec::with_capacity(width * height * 4);
+                    for pixel in image.pixels.iter() {
+                        bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
+                    }
+                    match image::RgbaImage::from_raw(width as u32, height as u32, bytes) {
+                        Some(buffer) => {
+                            let _ = buffer.save(&path);
+                            println!("{path} {width}×{height}");
+                        }
+                        None => eprintln!("capture : dimensions incohérentes"),
+                    }
+                    *done.lock().expect("état") = true;
+                }),
+            ));
             self.requested = true;
         }
-        let image = ctx.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(image) = image {
-            let [width, height] = image.size;
-            let mut bytes = Vec::with_capacity(width * height * 4);
-            for pixel in image.pixels.iter() {
-                bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
-            }
-            match image::RgbaImage::from_raw(width as u32, height as u32, bytes) {
-                Some(buffer) => {
-                    let _ = buffer.save(&self.path);
-                    println!("{} {}×{}", self.path, width, height);
-                }
-                None => eprintln!("capture : dimensions incohérentes"),
-            }
-            *self.done.lock().expect("état") = true;
+        if *self.done.lock().expect("état") {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

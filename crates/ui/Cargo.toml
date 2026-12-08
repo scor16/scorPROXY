@@ -20,7 +20,10 @@ scorproxy-engine = { path = "../engine" }
 scorproxy-control = { path = "../control" }
 serde_json.workspace = true
 tokio.workspace = true
-eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+egui_extras = { version = "0.37", default-features = false }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+# Éditeur de code egui : lignes numérotées, coloration, autocomplétion. Suit egui 0.37.
+egui_code_editor = "0.5"
 # Coloration : moteur TextMate (grammaires Sublime), mêmes thèmes que les éditeurs. Le
 # moteur de regex `fancy-regex` évite la dépendance C d'onig.
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "yaml-load"] }

@@ -90,8 +90,9 @@ pub struct Demo {
 }
 
 impl eframe::App for Demo {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.frame(ctx);
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        self.frame(&ctx);
     }
 }
 
@@ -130,7 +131,7 @@ impl Demo {
         // Une démonstration ouvre une vraie fenêtre : la zone d'affichage vient du contexte,
         // pas d'un rectangle fictif (sinon toute la mise en page déborde à gauche).
         let mut input = RawInput {
-            screen_rect: Some(ctx.screen_rect()),
+            screen_rect: Some(ctx.viewport_rect()),
             ..Default::default()
         };
         if let Some(at) = at {
@@ -145,7 +146,17 @@ impl Demo {
             }
         }
         let mut frame = eframe::Frame::_new_kittest();
-        eframe::App::update(&mut self.app, ctx, &mut frame);
+        // Une image complète hors du rendu de la fenêtre : une racine plein écran, comme
+        // ici le test parcours.
+        let mut root = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::unique("demo-root"),
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                ctx.viewport_rect().size(),
+            )),
+        );
+        eframe::App::ui(&mut self.app, &mut root, &mut frame);
     }
 
     fn switch(&mut self, next: Step) {
@@ -200,10 +211,10 @@ impl Demo {
 
     /// Bandeau d'étape en bas de la fenêtre.
     fn caption(&self, ctx: &egui::Context) {
-        let screen = ctx.screen_rect();
+        let screen = ctx.viewport_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
-            egui::Id::new("demo-caption"),
+            egui::Id::unique("demo-caption"),
         ));
         let rect = egui::Rect::from_min_size(
             egui::pos2(screen.left() + 18.0, screen.bottom() - 44.0),

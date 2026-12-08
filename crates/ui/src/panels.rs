@@ -213,7 +213,7 @@ pub fn traffic(
                 ui.label(RichText::new("⌕").color(theme.text_muted));
                 ui.add(
                     egui::TextEdit::singleline(filter)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .hint_text("Filtrer — méthode, hôte, chemin, statut")
                         .desired_width(ui.available_width() - 120.0),
                 );
@@ -251,12 +251,12 @@ pub fn traffic(
             // largeur mesurée.
             let width = if ui.available_width() > 0.0 {
                 ui.ctx().data_mut(|data| {
-                    data.insert_temp(egui::Id::new("flow-table-width"), ui.available_width())
+                    data.insert_temp(egui::Id::unique("flow-table-width"), ui.available_width())
                 });
                 ui.available_width()
             } else {
                 ui.ctx()
-                    .data(|data| data.get_temp::<f32>(egui::Id::new("flow-table-width")))
+                    .data(|data| data.get_temp::<f32>(egui::Id::unique("flow-table-width")))
                     .map(|width| width.max(available))
                     .unwrap_or(available)
             };
@@ -611,7 +611,7 @@ pub fn replay(
                 );
                 let close_response = ui.interact(
                     close_rect,
-                    ui.id().with(("tab-close", tab.flow_id)),
+                    ui.scope_id().with(("tab-close", tab.flow_id)),
                     egui::Sense::click(),
                 );
                 if close_response.hovered() {
